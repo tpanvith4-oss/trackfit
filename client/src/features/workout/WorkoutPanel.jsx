@@ -14,6 +14,7 @@ import { WorkoutAnalyticsChart } from './WorkoutAnalyticsChart.jsx';
 const SPLIT_OPTIONS = Object.keys(SPLIT_DAY_LABELS);
 const REST_PREF_KEY = 'workout.restSeconds';
 const REST_OPTIONS = [60, 90];
+const EMPTY_SETS = [];
 
 function defaultSplit() {
   return WEEKDAY_SPLIT[new Date().getDay()] ?? 'REST';
@@ -34,6 +35,14 @@ export function WorkoutPanel() {
     (signal) => workoutsApi.template(splitDay, { signal }),
     [splitDay],
   );
+  const {
+    data: activeSession,
+    loading: sessionLoading,
+    setData: setActiveSession,
+  } = useAsyncData(
+    (signal) => (splitDay === 'REST' ? Promise.resolve(null) : workoutsApi.active(splitDay, { signal })),
+    [splitDay],
+  );
   const { data: recoveryData, reload: reloadRecovery } = useAsyncData((signal) => workoutsApi.recovery({ signal }), []);
 
   useEffect(() => {
@@ -49,12 +58,12 @@ export function WorkoutPanel() {
   }, []);
 
   useEffect(() => {
-    setSessionId(null);
+    setSessionId(activeSession?.id ?? null);
     setCompleteOk(false);
     setCompleteError(null);
     setTimer(null);
     setChartExercise(template?.exercises?.[0]?.exerciseName ?? null);
-  }, [splitDay, template?.exercises]);
+  }, [splitDay, template?.exercises, activeSession?.id]);
 
   const recovery = recoveryData?.recovery ?? {};
 
@@ -69,6 +78,18 @@ export function WorkoutPanel() {
       status: recovery[muscle]?.status ?? 'READY',
     }));
   }, [template, recovery]);
+
+  const setsByExercise = useMemo(() => {
+    const map = new Map();
+    for (const set of activeSession?.sets ?? []) {
+      if (!map.has(set.exerciseName)) map.set(set.exerciseName, []);
+      map.get(set.exerciseName).push(set);
+    }
+    return map;
+  }, [activeSession]);
+
+  const sessionReady = splitDay === 'REST' || !sessionLoading;
+  const hasOpenProgress = Boolean(activeSession?.sets?.length);
 
   const chooseRest = (seconds) => {
     setRestSeconds(seconds);
@@ -96,6 +117,7 @@ export function WorkoutPanel() {
       await workoutsApi.complete(sessionId);
       setCompleteOk(true);
       setSessionId(null);
+      setActiveSession(null);
       reloadTemplate();
       reloadRecovery();
       setHistoryTick((tick) => tick + 1);
@@ -183,7 +205,11 @@ export function WorkoutPanel() {
 
       <Card
         title={SPLIT_DAY_LABELS[splitDay]}
-        subtitle="Check a set to auto-save · rest timer notifies you when time is up"
+        subtitle={
+          hasOpenProgress
+            ? 'Resumed open session · check a set to auto-save'
+            : 'Check a set to auto-save · rest timer notifies you when time is up'
+        }
       >
         <ErrorMessage error={templateError} onRetry={reloadTemplate} />
         {timer && (
@@ -194,23 +220,28 @@ export function WorkoutPanel() {
             onSkip={() => setTimer(null)}
           />
         )}
-        {templateLoading && !template ? (
+        {(templateLoading && !template) || !sessionReady ? (
           <div className="h-40 animate-pulse rounded-xl bg-slate-800/40" aria-busy="true" />
         ) : splitDay === 'REST' ? (
           <p className="text-sm text-slate-400">Rest day. Recover, hit water/creatine, and keep the food log closed clean.</p>
         ) : (
           <ul className={`space-y-3 ${timer ? 'mt-3' : ''}`}>
-            {(template?.exercises ?? []).map((exercise) => (
-              <ExerciseSetCard
-                key={exercise.exerciseName}
-                exercise={exercise}
-                splitDay={splitDay}
-                sessionId={sessionId}
-                restSeconds={restSeconds}
-                onSession={setSessionId}
-                onSetLogged={handleSetLogged}
-              />
-            ))}
+            {(template?.exercises ?? []).map((exercise) => {
+              const hydrateKey = `${splitDay}|${exercise.exerciseName}|${activeSession?.id ?? 'new'}`;
+              return (
+                <ExerciseSetCard
+                  key={hydrateKey}
+                  exercise={exercise}
+                  splitDay={splitDay}
+                  sessionId={sessionId}
+                  restSeconds={restSeconds}
+                  hydrateKey={hydrateKey}
+                  initialSets={setsByExercise.get(exercise.exerciseName) ?? EMPTY_SETS}
+                  onSession={setSessionId}
+                  onSetLogged={handleSetLogged}
+                />
+              );
+            })}
           </ul>
         )}
 

@@ -8,14 +8,36 @@ function parseRepTarget(reps) {
   return match ? Number(match[1]) : 10;
 }
 
+function buildLoggedMap(sets) {
+  const map = new Map();
+  for (const set of sets ?? []) {
+    if (set.isCompleted === false) continue;
+    map.set(set.setNumber, {
+      weightKg: set.weightKg,
+      reps: set.reps,
+      rir: set.rir,
+    });
+  }
+  return map;
+}
+
+function nextActiveSet(logged, plannedSets) {
+  let maxLogged = 0;
+  for (const setNumber of logged.keys()) maxLogged = Math.max(maxLogged, setNumber);
+  return Math.min(plannedSets, maxLogged + 1);
+}
+
 /**
  * Per-exercise auto-save logger: checkmark posts one set immediately, then unlocks the next.
+ * `initialSets` restores checkmarks from an open server session after remount / app return.
  */
 export function ExerciseSetCard({
   exercise,
   splitDay,
   sessionId,
   restSeconds,
+  initialSets = [],
+  hydrateKey,
   onSession,
   onSetLogged,
 }) {
@@ -23,21 +45,29 @@ export function ExerciseSetCard({
   const [weightKg, setWeightKg] = useState(String(exercise.ghost?.weightKg ?? 0));
   const [reps, setReps] = useState(String(exercise.ghost?.reps ?? parseRepTarget(exercise.reps)));
   const [rir, setRir] = useState(String(exercise.ghost?.rir ?? 1));
-  const [logged, setLogged] = useState(() => new Map());
-  const [activeSet, setActiveSet] = useState(1);
-  const [saving, setSaving] = useState(false);
+  const [logged, setLogged] = useState(() => buildLoggedMap(initialSets));
+  const [activeSet, setActiveSet] = useState(() => nextActiveSet(buildLoggedMap(initialSets), plannedSets));
+  const [savingSet, setSavingSet] = useState(null);
   const [error, setError] = useState(null);
   const repsRef = useRef(null);
   const savingRef = useRef(false);
+  const initialSetsRef = useRef(initialSets);
+  initialSetsRef.current = initialSets;
 
   useEffect(() => {
-    setWeightKg(String(exercise.ghost?.weightKg ?? 0));
-    setReps(String(exercise.ghost?.reps ?? parseRepTarget(exercise.reps)));
-    setRir(String(exercise.ghost?.rir ?? 1));
-    setLogged(new Map());
-    setActiveSet(1);
+    const map = buildLoggedMap(initialSetsRef.current);
+    const lastLogged = [...map.entries()].sort((a, b) => b[0] - a[0])[0]?.[1];
+
+    setWeightKg(String(lastLogged?.weightKg ?? exercise.ghost?.weightKg ?? 0));
+    setReps(String(lastLogged?.reps ?? exercise.ghost?.reps ?? parseRepTarget(exercise.reps)));
+    setRir(String(lastLogged?.rir ?? exercise.ghost?.rir ?? 1));
+    setLogged(map);
+    setActiveSet(nextActiveSet(map, plannedSets));
+    setSavingSet(null);
     setError(null);
-  }, [exercise.exerciseName, exercise.ghost, exercise.reps, splitDay]);
+    // Only re-hydrate when the open session / exercise / split identity changes — not on every parent render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydrateKey, plannedSets]);
 
   const saveSet = async (setNumber) => {
     if (savingRef.current) return;
@@ -50,7 +80,7 @@ export function ExerciseSetCard({
     }
 
     savingRef.current = true;
-    setSaving(true);
+    setSavingSet(setNumber);
     setError(null);
     try {
       const data = await workoutsApi.logSet({
@@ -91,9 +121,11 @@ export function ExerciseSetCard({
       setError(err);
     } finally {
       savingRef.current = false;
-      setSaving(false);
+      setSavingSet(null);
     }
   };
+
+  const saving = savingSet != null;
 
   const onEnter = (event) => {
     if (event.key !== 'Enter') return;
@@ -166,6 +198,7 @@ export function ExerciseSetCard({
               type="button"
               disabled={saving || locked || done}
               aria-pressed={done}
+              aria-busy={savingSet === setNumber}
               aria-label={done ? `Set ${setNumber} saved` : `Save set ${setNumber}`}
               onClick={() => saveSet(setNumber)}
               className={`inline-flex size-9 items-center justify-center rounded-lg border text-xs font-bold transition ${
@@ -176,7 +209,13 @@ export function ExerciseSetCard({
                     : 'border-slate-700 bg-slate-900 text-slate-500'
               } disabled:cursor-not-allowed`}
             >
-              {saving && isActive ? <SpinnerIcon className="size-4" /> : done ? <CheckIcon className="size-4" /> : setNumber}
+              {savingSet === setNumber ? (
+                <SpinnerIcon className="size-4" />
+              ) : done ? (
+                <CheckIcon className="size-4" />
+              ) : (
+                setNumber
+              )}
             </button>
           );
         })}

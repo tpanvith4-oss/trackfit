@@ -4,6 +4,8 @@ export const workoutsApi = {
   defaultSplit: (options) => apiClient.get('/api/workouts/default-split', options).then((res) => res.data),
   template: (splitDay, options) =>
     apiClient.get(`/api/workouts/template/${encodeURIComponent(splitDay)}`, options).then((res) => res.data),
+  active: (splitDay, options) =>
+    apiClient.get(`/api/workouts/active/${encodeURIComponent(splitDay)}`, options).then((res) => res.data),
   recovery: (options) => apiClient.get('/api/workouts/recovery', options).then((res) => res.data),
   list: (options) => apiClient.get('/api/workouts', options).then((res) => res.data),
   history: (exerciseName, { days = 60, ...options } = {}) =>

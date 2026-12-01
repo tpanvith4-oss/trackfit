@@ -14,6 +14,7 @@ const router = Router();
 
 router.get('/default-split', workoutController.defaultSplit);
 router.get('/template/:splitDay', validate({ params: splitDayParamsSchema }), workoutController.template);
+router.get('/active/:splitDay', validate({ params: splitDayParamsSchema }), workoutController.active);
 router.get('/recovery', workoutController.recovery);
 router.get('/history', validate({ query: exerciseHistoryQuerySchema }), workoutController.exerciseHistory);
 router.get('/', workoutController.list);

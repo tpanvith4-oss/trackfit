@@ -15,6 +15,11 @@ export async function list(req, res) {
   res.json({ data });
 }
 
+export async function active(req, res) {
+  const data = await workoutService.getOpenWorkoutSession(req.userId, req.validated.params.splitDay);
+  res.json({ data });
+}
+
 export async function create(req, res) {
   const data = await workoutService.createWorkoutSession(req.userId, req.validated.body);
   res.status(201).json({ data });

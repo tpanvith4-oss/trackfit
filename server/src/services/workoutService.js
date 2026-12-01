@@ -192,6 +192,17 @@ export function listWorkoutSessions(userId, { limit = 20 } = {}) {
   });
 }
 
+/** Open (unfinished) session for a split day, including logged sets — used to resume Train UI. */
+export async function getOpenWorkoutSession(userId, splitDay) {
+  if (splitDay === 'REST') return null;
+
+  return prisma.workoutSession.findFirst({
+    where: { userId, splitDay, endedAt: null },
+    orderBy: { startedAt: 'desc' },
+    include: { sets: { orderBy: [{ exerciseName: 'asc' }, { setNumber: 'asc' }] } },
+  });
+}
+
 async function resolveOpenSession(userId, { splitDay, sessionId }) {
   if (sessionId) {
     const existing = await prisma.workoutSession.findFirst({
