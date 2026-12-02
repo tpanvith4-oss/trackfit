@@ -23,12 +23,30 @@ const MUSCLE_GROUPS = [
 
 const HARD_SET_THRESHOLD = 3;
 const MS_PER_HOUR = 3_600_000;
+/** Abandoned unfinished sessions older than this are closed instead of resumed. */
+const OPEN_SESSION_MAX_AGE_MS = 24 * MS_PER_HOUR;
 
 function recoveryStatus(hoursSinceHardVolume) {
   if (hoursSinceHardVolume == null) return 'READY';
   if (hoursSinceHardVolume < 24) return 'CONFLICT';
   if (hoursSinceHardVolume < 48) return 'RECOVERING';
   return 'READY';
+}
+
+function isFreshOpenSession(session, now = new Date()) {
+  if (!session?.startedAt) return false;
+  return now.getTime() - new Date(session.startedAt).getTime() <= OPEN_SESSION_MAX_AGE_MS;
+}
+
+async function autoCompleteAbandonedSession(session) {
+  const endedAt = new Date();
+  return prisma.workoutSession.update({
+    where: { id: session.id },
+    data: {
+      endedAt,
+      durationMinutes: Math.max(1, Math.round((endedAt - new Date(session.startedAt)) / 60_000)),
+    },
+  });
 }
 
 export function defaultSplitForDate(date = new Date()) {
@@ -192,15 +210,30 @@ export function listWorkoutSessions(userId, { limit = 20 } = {}) {
   });
 }
 
-/** Open (unfinished) session for a split day, including logged sets — used to resume Train UI. */
+/**
+ * Latest unfinished session for a split day started within the last 24h.
+ * Older abandoned sessions are auto-closed so last week's Pull doesn't resume as "done".
+ */
 export async function getOpenWorkoutSession(userId, splitDay) {
   if (splitDay === 'REST') return null;
 
-  return prisma.workoutSession.findFirst({
+  const open = await prisma.workoutSession.findFirst({
     where: { userId, splitDay, endedAt: null },
     orderBy: { startedAt: 'desc' },
     include: { sets: { orderBy: [{ exerciseName: 'asc' }, { setNumber: 'asc' }] } },
   });
+  if (!open) return null;
+
+  if (isFreshOpenSession(open)) return open;
+
+  await autoCompleteAbandonedSession(open);
+  const leftovers = await prisma.workoutSession.findMany({
+    where: { userId, splitDay, endedAt: null },
+  });
+  for (const session of leftovers) {
+    await autoCompleteAbandonedSession(session);
+  }
+  return null;
 }
 
 async function resolveOpenSession(userId, { splitDay, sessionId }) {
@@ -208,18 +241,21 @@ async function resolveOpenSession(userId, { splitDay, sessionId }) {
     const existing = await prisma.workoutSession.findFirst({
       where: { id: sessionId, userId, endedAt: null },
     });
-    if (!existing) throw new HttpError(404, 'Open workout session not found');
-    if (existing.splitDay !== splitDay) {
-      throw new HttpError(400, 'Session split day does not match the logged set');
+    if (existing) {
+      if (existing.splitDay !== splitDay) {
+        throw new HttpError(400, 'Session split day does not match the logged set');
+      }
+      if (isFreshOpenSession(existing)) return existing;
+      await autoCompleteAbandonedSession(existing);
     }
-    return existing;
   }
 
   const open = await prisma.workoutSession.findFirst({
     where: { userId, splitDay, endedAt: null },
     orderBy: { startedAt: 'desc' },
   });
-  if (open) return open;
+  if (open && isFreshOpenSession(open)) return open;
+  if (open) await autoCompleteAbandonedSession(open);
 
   return prisma.workoutSession.create({
     data: {
