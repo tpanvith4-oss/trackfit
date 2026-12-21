@@ -61,6 +61,8 @@ model User {
   profileCompleted Boolean            @default(true) @map("profile_completed")
   protocolStart    DateTime           @default(dbgenerated("'2026-10-24 00:00:00+00'::timestamptz")) @map("protocol_start") @db.Timestamptz(3)
   targetDeadline   DateTime           @default(dbgenerated("'2027-01-01 00:00:00+00'::timestamptz")) @map("target_deadline") @db.Timestamptz(3)
+  /// Bumped by "Reset sync token": health-sync tokens carrying an older version stop working.
+  healthSyncVersion Int               @default(0) @map("health_sync_version")
   createdAt        DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   foodEntries      FoodEntry[]
   weightEntries    WeightEntry[]

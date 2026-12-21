@@ -1,5 +1,5 @@
 import * as activityService from '../services/activity.service.js';
-import { signHealthSyncToken } from '../services/auth.service.js';
+import * as authService from '../services/auth.service.js';
 
 export async function list(req, res) {
   const entries = await activityService.listActivity(req.userId, req.validated.query);
@@ -21,6 +21,11 @@ export async function syncHealth(req, res) {
   res.json({ success: true, entry });
 }
 
-export function issueHealthSyncToken(req, res) {
-  res.status(201).json({ data: signHealthSyncToken(req.userId) });
+export async function issueHealthSyncToken(req, res) {
+  res.status(201).json({ data: await authService.getHealthSyncToken(req.userId) });
+}
+
+/** Revokes every earlier sync token and returns the new one. */
+export async function resetHealthSyncToken(req, res) {
+  res.status(201).json({ data: await authService.resetHealthSyncToken(req.userId) });
 }

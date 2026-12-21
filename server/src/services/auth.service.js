@@ -46,14 +46,30 @@ export function signToken(user) {
 /**
  * The sync token never expires and is the same every time it is requested (no `iat`, no `exp`),
  * so a Shortcut set up once keeps working and reopening the sync screen never shows a "new" token.
- * Earlier tokens that carry an expiry stay valid until that expiry.
+ * It carries the user's `healthSyncVersion` as `v`; resetting bumps the version, which revokes every
+ * earlier sync token (tokens minted before versioning count as version 0).
  */
-export function signHealthSyncToken(userId) {
-  const token = jwt.sign({ userId, scope: HEALTH_SYNC_SCOPE }, env.jwtSecret, {
+function signHealthSyncTokenForVersion(userId, version) {
+  const token = jwt.sign({ userId, scope: HEALTH_SYNC_SCOPE, v: version }, env.jwtSecret, {
     algorithm: TOKEN_ALGORITHM,
     noTimestamp: true,
   });
   return { token, expiresAt: null };
+}
+
+export async function getHealthSyncToken(userId) {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { healthSyncVersion: true } });
+  if (!user) throw new HttpError(404, 'Account not found');
+  return signHealthSyncTokenForVersion(userId, user.healthSyncVersion);
+}
+
+export async function resetHealthSyncToken(userId) {
+  const user = await prisma.user.update({
+    where: { id: userId },
+    data: { healthSyncVersion: { increment: 1 } },
+    select: { healthSyncVersion: true },
+  });
+  return signHealthSyncTokenForVersion(userId, user.healthSyncVersion);
 }
 
 /** Returns the token payload, or throws a jsonwebtoken error if it is invalid or expired. */

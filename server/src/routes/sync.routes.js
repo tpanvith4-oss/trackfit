@@ -19,5 +19,6 @@ router.get('/health', (_req, res) => {
 
 router.post('/health', requireHealthSyncAuth, validate({ body: healthSyncSchema }), activityController.syncHealth);
 router.post('/token', requireAuth, activityController.issueHealthSyncToken);
+router.post('/token/reset', requireAuth, activityController.resetHealthSyncToken);
 
 export default router;

@@ -297,6 +297,7 @@ export function createMemoryDb() {
           baselineWaistCm: data.baselineWaistCm ?? null,
           targetWaistCm: data.targetWaistCm ?? 76.2,
           profileCompleted: data.profileCompleted ?? true,
+          healthSyncVersion: data.healthSyncVersion ?? 0,
           protocolStart: toDate(data.protocolStart) ?? new Date(PROTOCOL_START_ISO),
           targetDeadline: toDate(data.targetDeadline) ?? new Date(PROTOCOL_DEADLINE_ISO),
           createdAt: toDate(data.createdAt) ?? now,
@@ -520,7 +521,9 @@ export function createMemoryDb() {
         const current = tables[model][idx];
         const next = { ...current };
         for (const [k, v] of Object.entries(data ?? {})) {
-          if (v !== undefined) {
+          if (v !== undefined && v !== null && typeof v === 'object' && 'increment' in v) {
+            next[k] = (next[k] ?? 0) + v.increment;
+          } else if (v !== undefined) {
             next[k] = DATE_FIELDS.has(k) ? toDate(v) : v;
           }
         }

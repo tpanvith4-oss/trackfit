@@ -133,6 +133,24 @@ export function IosSyncModal({ onClose }) {
     if (!ok) setRevealToken(true);
   };
 
+  // Two taps: the first arms the button, the second revokes every old token and shows the new one.
+  const [resetState, setResetState] = useState({ status: 'idle', error: null });
+  const resetToken = async () => {
+    if (resetState.status !== 'armed') {
+      setResetState({ status: 'armed', error: null });
+      return;
+    }
+    setResetState({ status: 'resetting', error: null });
+    try {
+      const { token, expiresAt } = await activityApi.resetSyncToken();
+      setTokenState({ status: 'ready', token, expiresAt, error: null });
+      setRevealToken(false);
+      setResetState({ status: 'done', error: null });
+    } catch (error) {
+      setResetState({ status: 'error', error });
+    }
+  };
+
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/80 backdrop-blur-sm motion-safe:animate-fade-in sm:items-center sm:p-4"
@@ -213,6 +231,34 @@ export function IosSyncModal({ onClose }) {
                       : 'Never expires and stays the same, so you only paste it into your Shortcut once.'}{' '}
                     It can only send activity to TrackFit, but keep it private.
                   </p>
+                )}
+                {tokenState.status === 'ready' && (
+                  <div className="mt-2">
+                    <Button
+                      variant="ghost"
+                      className={`w-full border ${resetState.status === 'armed' ? 'border-red-500/60 text-red-300' : 'border-slate-700'}`}
+                      disabled={resetState.status === 'resetting'}
+                      onClick={resetToken}
+                    >
+                      {resetState.status === 'resetting' && <SpinnerIcon className="size-4" />}
+                      {resetState.status === 'armed'
+                        ? 'Tap again to reset — old token stops working'
+                        : resetState.status === 'resetting'
+                          ? 'Resetting…'
+                          : 'Reset sync token'}
+                    </Button>
+                    {resetState.status === 'done' && (
+                      <p className="mt-1 text-xs text-amber-200/90">
+                        Token reset. Every old token stops working: copy this new one into your Shortcut.
+                      </p>
+                    )}
+                    {resetState.status === 'error' && (
+                      <ErrorMessage error={resetState.error} onRetry={() => setResetState({ status: 'armed', error: null })} />
+                    )}
+                    {resetState.status === 'idle' && (
+                      <p className="mt-1 text-xs text-slate-500">Use this if your token was shared or leaked.</p>
+                    )}
+                  </div>
                 )}
               </>
             )}

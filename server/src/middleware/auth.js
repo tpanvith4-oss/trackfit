@@ -28,8 +28,14 @@ function authenticate({ allowScopes = [] } = {}) {
       throw unauthorized(res, 'This token can only be used for health sync');
     }
 
-    const user = await prisma.user.findUnique({ where: { id: payload.userId }, select: { id: true } });
+    const user = await prisma.user.findUnique({
+      where: { id: payload.userId },
+      select: { id: true, ...(payload.scope === HEALTH_SYNC_SCOPE && { healthSyncVersion: true }) },
+    });
     if (!user) throw unauthorized(res, 'Account no longer exists');
+    if (payload.scope === HEALTH_SYNC_SCOPE && (payload.v ?? 0) !== user.healthSyncVersion) {
+      throw unauthorized(res, 'This sync token was reset. Copy the new token from TrackFit into your Shortcut.');
+    }
 
     req.userId = user.id;
     next();

@@ -31,4 +31,6 @@ export const activityApi = {
   remove: (id) => apiClient.delete(`/api/activity/${encodeURIComponent(id)}`),
   /** Mints a long-lived token that can only post to the sync URL. Needs a live response, so it is never queued. */
   createSyncToken: () => apiClient.post('/api/sync/token').then((res) => res.data),
+  /** Revokes every earlier sync token and returns a new one. */
+  resetSyncToken: () => apiClient.post('/api/sync/token/reset').then((res) => res.data),
 };
