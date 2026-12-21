@@ -35,7 +35,6 @@ const invalidCredentials = () => new HttpError(401, 'Invalid username or passwor
 
 /** Scope of tokens handed to iOS Shortcuts: they can only post activity to the sync endpoint. */
 export const HEALTH_SYNC_SCOPE = 'health-sync';
-const HEALTH_SYNC_TOKEN_TTL = '365d';
 
 export function signToken(user) {
   return jwt.sign({ userId: user.id, username: user.username }, env.jwtSecret, {
@@ -44,12 +43,17 @@ export function signToken(user) {
   });
 }
 
+/**
+ * The sync token never expires and is the same every time it is requested (no `iat`, no `exp`),
+ * so a Shortcut set up once keeps working and reopening the sync screen never shows a "new" token.
+ * Earlier tokens that carry an expiry stay valid until that expiry.
+ */
 export function signHealthSyncToken(userId) {
   const token = jwt.sign({ userId, scope: HEALTH_SYNC_SCOPE }, env.jwtSecret, {
     algorithm: TOKEN_ALGORITHM,
-    expiresIn: HEALTH_SYNC_TOKEN_TTL,
+    noTimestamp: true,
   });
-  return { token, expiresAt: new Date(jwt.decode(token).exp * 1000) };
+  return { token, expiresAt: null };
 }
 
 /** Returns the token payload, or throws a jsonwebtoken error if it is invalid or expired. */

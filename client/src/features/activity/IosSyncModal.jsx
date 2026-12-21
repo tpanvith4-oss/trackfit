@@ -48,19 +48,23 @@ function Code({ children }) {
 
 const STEPS = [
   {
-    title: 'Read today’s totals',
+    title: 'Loop over the last 7 days',
     body: (
       <>
-        In <b>Shortcuts</b>, tap <b>+</b> and add <b>Find Health Samples</b> (Type: Steps, Start Date is Today), then{' '}
-        <b>Calculate Statistics</b> → Sum. Repeat for <b>Active Energy</b> and <b>Walking + Running Distance</b> (unit: km).
+        In <b>Shortcuts</b>, tap <b>+</b> and add <b>Repeat</b> 7 times. Inside it, add <b>Calculate</b>{' '}
+        <Code>Repeat Index − 1</Code>, then <b>Adjust Date</b>: Current Date, Subtract that many days, and another{' '}
+        <b>Adjust Date</b> → <b>Get Start of Day</b> (the day’s start). A third <b>Adjust Date</b> adds 1 day to it (the
+        day’s end). Re-sending a day is safe, so a missed day fills in on the next run.
       </>
     ),
   },
   {
-    title: 'Add the date',
+    title: 'Read that day’s totals',
     body: (
       <>
-        Add <b>Format Date</b> with Current Date and the custom format <Code>yyyy-MM-dd</Code>.
+        Still inside Repeat: <b>Find Health Samples</b> (Type: Steps, Start Date is between the day’s start and end), then{' '}
+        <b>Calculate Statistics</b> → Sum. Do the same for <b>Active Energy</b> and <b>Walking + Running Distance</b>{' '}
+        (unit: km). Add <b>Format Date</b> on the day’s start with the custom format <Code>yyyy-MM-dd</Code>.
       </>
     ),
   },
@@ -68,9 +72,9 @@ const STEPS = [
     title: 'Send it to TrackFit',
     body: (
       <>
-        Add <b>Get Contents of URL</b> with your sync URL. Method <b>POST</b>, header <Code>Authorization</Code> ={' '}
-        <Code>Bearer </Code> followed by your token. Request Body <b>JSON</b> with the fields below, using <b>Number</b> for
-        the totals.
+        Still inside Repeat: <b>Get Contents of URL</b> with your sync URL. Method <b>POST</b>, header{' '}
+        <Code>Authorization</Code> = <Code>Bearer </Code> followed by your token. Request Body <b>JSON</b> with the fields
+        below, using <b>Number</b> for the totals and the formatted date for <Code>date</Code>.
       </>
     ),
   },
@@ -78,8 +82,9 @@ const STEPS = [
     title: 'Run it automatically',
     body: (
       <>
-        Run it once to test, then go to <b>Automation</b> → <b>+</b> → <b>Time of Day</b> (e.g. 9:00 PM daily) →{' '}
-        <b>Run Immediately</b>. Steps show up here after each run.
+        Run it once to test, then go to <b>Automation</b> → <b>+</b>. iPhone locks Health data while the phone is locked,
+        so prefer <b>App</b> → “Is Opened” (pick an app you open daily) over a night-time <b>Time of Day</b> trigger. Choose{' '}
+        <b>Run Immediately</b>.
       </>
     ),
   },
@@ -201,10 +206,12 @@ export function IosSyncModal({ onClose }) {
                     <p className="mt-1.5 truncate font-mono text-xs text-slate-500">{maskToken(tokenState.token)}</p>
                   )
                 )}
-                {tokenState.expiresAt && (
+                {tokenState.status === 'ready' && (
                   <p className="mt-1 text-xs text-slate-500">
-                    Valid until {expiryFormatter.format(new Date(tokenState.expiresAt))}. It can only send activity to
-                    TrackFit, but keep it private.
+                    {tokenState.expiresAt
+                      ? `Valid until ${expiryFormatter.format(new Date(tokenState.expiresAt))}.`
+                      : 'Never expires and stays the same, so you only paste it into your Shortcut once.'}{' '}
+                    It can only send activity to TrackFit, but keep it private.
                   </p>
                 )}
               </>
@@ -234,7 +241,7 @@ export function IosSyncModal({ onClose }) {
               {EXAMPLE_BODY}
             </pre>
             <p className="mt-1.5 text-xs text-slate-500">
-              Each run replaces that day’s totals, so syncing several times a day is fine. Optional:{' '}
+              Each day keeps its highest totals, so syncing several times a day or re-sending past days is fine. Optional:{' '}
               <Code>exerciseType</Code>, <Code>durationMinutes</Code>.
             </p>
           </div>
