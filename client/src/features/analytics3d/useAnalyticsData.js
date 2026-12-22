@@ -113,10 +113,20 @@ function buildSampleDataset(targets) {
     { muscle: 'Hamstrings', status: 'READY', hoursSince: 64 },
   ];
 
+  const sampleStart = 63.6;
+  const weightSeries = buildDateWindow(28)
+    .filter((_, idx) => idx % 2 === 0 || idx > 22)
+    .map((date, idx) => ({
+      date,
+      label: formatDayShort(date).label,
+      weightKg: Number((sampleStart - idx * 0.11 + Math.sin(idx * 1.3) * 0.18).toFixed(1)),
+    }));
+
   return computeAnalyticsSummary({
     daily,
     today,
     targets,
+    weightSeries,
     trajectoryPoints,
     latestMeasurement: {
       weightKg: trajectoryPoints[5].actualWeightKg,
@@ -135,6 +145,7 @@ function computeAnalyticsSummary({
   daily,
   today,
   targets,
+  weightSeries = [],
   trajectoryPoints,
   latestMeasurement,
   currentWeek,
@@ -168,6 +179,7 @@ function computeAnalyticsSummary({
     daily,
     today: today ?? daily[daily.length - 1],
     targets,
+    weightSeries,
     trajectoryPoints,
     latestMeasurement,
     currentWeek,
@@ -213,9 +225,9 @@ export function useAnalyticsData() {
       const endDateIso = `${endKey}T23:59:59.999Z`;
 
       const settled = await Promise.allSettled([
-        foodApi.getFoodLogsRange(startKey, endKey, 500, { signal }),
+        foodApi.getFoodLogsRange(startKey, endKey, 200, { signal }),
         checkinsApi.energy({ days: DAYS_WINDOW }, { signal }),
-        weightApi.list({ limit: 40 }, { signal }),
+        weightApi.list({ limit: 60 }, { signal }),
         measurementsApi.trajectory({ signal }),
         measurementsApi.list({ signal }),
         activityApi.list({ startDate: startDateIso, endDate: endDateIso }, { signal }),
@@ -380,10 +392,20 @@ export function useAnalyticsData() {
       measurementsAsc.length > 0 ||
       weightsAsc.length > 0;
 
+    const weightSeries = weightsAsc
+      .filter((item) => Number.isFinite(Number(item.weightKg)))
+      .slice(-30)
+      .map((item) => ({
+        date: item.loggedAt,
+        label: SHORT_DATE_FMT.format(new Date(item.loggedAt)),
+        weightKg: Number(item.weightKg),
+      }));
+
     return computeAnalyticsSummary({
       daily,
       today: daily[daily.length - 1],
       targets,
+      weightSeries,
       trajectoryPoints,
       latestMeasurement: raw?.trajectory?.latest ?? measurementsAsc[measurementsAsc.length - 1] ?? null,
       currentWeek: raw?.trajectory?.mesocycleWeek ?? 1,

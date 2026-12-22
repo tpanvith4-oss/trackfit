@@ -1,23 +1,22 @@
 import { useMemo, useState } from 'react';
 import { weightApi } from '../../api/weightApi.js';
-import { WeightTrendAreaChart } from '../../components/charts/WeightTrendAreaChart.jsx';
 import { RefreshIcon } from '../../components/icons.jsx';
 import { IconButton } from '../../components/ui/Button.jsx';
 import { Card } from '../../components/ui/Card.jsx';
 import { ErrorMessage, ListSkeleton } from '../../components/ui/StatusMessage.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useAsyncData } from '../../hooks/useAsyncData.js';
-import { getDayLabel, shiftDayKey, timestampForDay, todayKey } from '../../hooks/useSelectedDate.js';
-import { dayKey } from '../../utils/date.js';
+import { getDayLabel, timestampForDay, todayKey } from '../../hooks/useSelectedDate.js';
 import { WaistTrajectoryCard } from '../protocol/WaistTrajectoryCard.jsx';
 import { getCutProtocol } from './constants.js';
+import { WeightChartsCard, WeightGoalCard } from './WeightChartsCard.jsx';
 import { WeightEntryList } from './WeightEntryList.jsx';
 import { WeightForm } from './WeightForm.jsx';
 import { WeightSummaryCard } from './WeightSummaryCard.jsx';
 import { calculateWeightStats, findReferenceEntry, getRateStatus } from './weightStats.js';
 
-const HISTORY_LIMIT = 90;
-const TREND_DAYS = 30;
+const HISTORY_LIMIT = 200;
+const HISTORY_PREVIEW = 20;
 
 const byLoggedAtDesc = (a, b) => new Date(b.loggedAt) - new Date(a.loggedAt);
 
@@ -29,24 +28,13 @@ export function LogWeightPanel({ selectedDate = todayKey() }) {
   );
   const [deletingId, setDeletingId] = useState(null);
   const [deleteError, setDeleteError] = useState(null);
+  const [showAllHistory, setShowAllHistory] = useState(false);
   const entries = useMemo(() => data ?? [], [data]);
 
   const stats = useMemo(() => calculateWeightStats(entries), [entries]);
   const status = useMemo(() => getRateStatus(stats), [stats]);
   const reference = useMemo(() => findReferenceEntry(stats.sorted), [stats]);
   const isToday = selectedDate === todayKey();
-
-  const trend = useMemo(() => {
-    const oldestKey = shiftDayKey(selectedDate, -(TREND_DAYS - 1));
-    return entries
-      .filter((entry) => {
-        const key = entry?.loggedAt ? dayKey(entry.loggedAt) : '';
-        return key >= oldestKey && key <= selectedDate;
-      })
-      .map((entry) => ({ date: entry.loggedAt, weight: Number(entry.weightKg) }));
-  }, [entries, selectedDate]);
-  const { targetMinKg, targetMaxKg } = protocol ?? {};
-  const targetWeight = Number.isFinite(targetMinKg) && Number.isFinite(targetMaxKg) ? (targetMinKg + targetMaxKg) / 2 : undefined;
 
   const handleCreate = async (formValues) => {
     const payload = isToday ? formValues : { ...formValues, loggedAt: timestampForDay(selectedDate).toISOString() };
@@ -74,13 +62,8 @@ export function LogWeightPanel({ selectedDate = todayKey() }) {
       <WeightSummaryCard stats={stats} status={status} protocol={protocol} isLoading={isInitialLoad} />
       <WaistTrajectoryCard />
 
-      <Card title="30-day trend" subtitle={`Through ${getDayLabel(selectedDate)}`}>
-        {isInitialLoad ? (
-          <div className="h-48 animate-pulse rounded-xl bg-slate-800/40" aria-busy="true" />
-        ) : (
-          <WeightTrendAreaChart data={trend} targetWeight={targetWeight} />
-        )}
-      </Card>
+      <WeightChartsCard entries={entries} selectedDate={selectedDate} protocol={protocol} isLoading={isInitialLoad} />
+      <WeightGoalCard stats={stats} protocol={protocol} />
 
       <Card
         title={isToday ? 'Log weight' : `Log weight for ${getDayLabel(selectedDate)}`}
@@ -103,7 +86,24 @@ export function LogWeightPanel({ selectedDate = todayKey() }) {
           {isInitialLoad ? (
             <ListSkeleton />
           ) : (
-            !error && <WeightEntryList entries={entries} onDelete={handleDelete} deletingId={deletingId} />
+            !error && (
+              <>
+                <WeightEntryList
+                  entries={showAllHistory ? entries : entries.slice(0, HISTORY_PREVIEW)}
+                  onDelete={handleDelete}
+                  deletingId={deletingId}
+                />
+                {entries.length > HISTORY_PREVIEW && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllHistory((open) => !open)}
+                    className="w-full rounded-xl border border-slate-800 py-2 text-xs font-semibold text-slate-300 hover:border-slate-600"
+                  >
+                    {showAllHistory ? 'Show fewer' : `Show all ${entries.length} weigh-ins`}
+                  </button>
+                )}
+              </>
+            )
           )}
         </div>
       </Card>

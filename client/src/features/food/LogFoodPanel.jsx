@@ -12,6 +12,7 @@ import { dateFromKey, getDayLabel, todayKey } from '../../hooks/useSelectedDate.
 import { BlueprintMealBar } from './BlueprintMealBar.jsx';
 import { getDailyTargets } from './constants.js';
 import { DailyHabitPills } from './DailyHabitPills.jsx';
+import { FoodTrendsCard } from './FoodTrendsCard.jsx';
 import { LiveVoiceCoach } from './LiveVoiceCoach.jsx';
 import { MacroCard } from './MacroCard.jsx';
 import { MealForm } from './MealForm.jsx';
@@ -203,6 +204,8 @@ export function LogFoodPanel({ selectedDate = todayKey() }) {
           <BlueprintMealBar templates={templates ?? []} disabled={Boolean(pendingTemplate)} onSelect={handleTemplateTap} />
         </div>
       </Card>
+
+      <FoodTrendsCard selectedDate={selectedDate} entries={entries} targets={targets} />
 
       <Card
         title={selectedDate === todayKey() ? "Today's meals" : `Meals · ${getDayLabel(selectedDate)}`}

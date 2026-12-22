@@ -11,7 +11,9 @@ export async function recovery(req, res) {
 }
 
 export async function list(req, res) {
-  const data = await workoutService.listWorkoutSessions(req.userId);
+  const requested = Number.parseInt(String(req.query?.limit ?? ''), 10);
+  const limit = Number.isInteger(requested) ? Math.min(Math.max(requested, 1), 100) : 20;
+  const data = await workoutService.listWorkoutSessions(req.userId, { limit });
   res.json({ data });
 }
 

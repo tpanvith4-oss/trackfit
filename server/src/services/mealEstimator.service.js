@@ -137,7 +137,19 @@ function extractGroundingSources(response) {
   return sources;
 }
 
-async function generateWithSearchGrounding(contents) {
+let groundingUnavailable = false;
+
+/** Search grounding is a paid-tier feature on newer Gemini models; free keys get a 400/403/429. */
+function isGroundingRejection(err) {
+  const status = err?.status;
+  const message = String(err?.message ?? '');
+  return (
+    (status === 400 || status === 403 || status === 429) &&
+    /search|grounding|tool|billing|paid|not (?:supported|available|enabled)|permission/i.test(message)
+  );
+}
+
+async function generateGemini(contents, { grounded }) {
   const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const model = env.geminiModel || 'gemini-4-hydrogen';
   const request = {
@@ -145,7 +157,7 @@ async function generateWithSearchGrounding(contents) {
     contents,
     config: {
       systemInstruction: SYSTEM_INSTRUCTION,
-      tools: [{ googleSearch: {} }],
+      ...(grounded ? { tools: [{ googleSearch: {} }] } : {}),
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       abortSignal: signal,
     },
@@ -159,6 +171,23 @@ async function generateWithSearchGrounding(contents) {
     await delay(RETRY_DELAY_MS, undefined, { signal });
     return ai.models.generateContent(request);
   }
+}
+
+/**
+ * Tries Google Search grounding first. If the key can't use grounding (free tier), remembers that
+ * and answers from the model alone instead of failing the whole estimate.
+ */
+async function generateWithSearchGrounding(contents) {
+  if (!groundingUnavailable) {
+    try {
+      return await generateGemini(contents, { grounded: true });
+    } catch (err) {
+      if (!isGroundingRejection(err)) throw err;
+      groundingUnavailable = true;
+      console.warn(`[ai] Search grounding unavailable for this key (${err.status}); using ungrounded estimates.`);
+    }
+  }
+  return generateGemini(contents, { grounded: false });
 }
 
 function buildPrompt(description, localTime) {
@@ -205,11 +234,11 @@ function toHttpError(err, provider) {
   }
   console.error(`[ai] ${provider} request failed`, err);
   const status = err?.status;
-  if (status === 400 || status === 403) {
-    return new HttpError(
-      status,
-      'Gemini API key error. Please verify GEMINI_API_KEY in Settings > Secrets.',
-    );
+  if (status === 401 || status === 403 || (status === 400 && /api[_ ]?key/i.test(String(err?.message ?? '')))) {
+    return new HttpError(502, 'The Gemini API key on the server was rejected. Check GEMINI_API_KEY on the server.');
+  }
+  if (status === 400) {
+    return new HttpError(502, 'Gemini refused that request. Try rephrasing, or enter the values manually.');
   }
   if (status === 429) {
     return new HttpError(429, 'Gemini API quota reached. Try again shortly or check your key in Settings > Secrets.');
@@ -241,7 +270,7 @@ function parseEstimate(text, sources = []) {
 }
 
 /**
- * Estimates a free-text meal with gemini-4-hydrogen + Google Search grounding,
+ * Estimates a free-text meal with Gemini (+ Google Search grounding when the key allows it),
  * returning verified macro totals and web sources.
  */
 export async function estimateMeal(userId, { description, localTime }) {
@@ -284,38 +313,56 @@ export async function estimateMeal(userId, { description, localTime }) {
   }
 }
 
+/** Gemini wants a bare audio MIME type; browsers report extras like `;codecs=opus` or `audio/mp4`. */
+function normalizeAudioMime(mimeType) {
+  const base = String(mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
+  const aliases = {
+    'audio/mp4': 'audio/m4a',
+    'audio/x-m4a': 'audio/m4a',
+    'audio/x-wav': 'audio/wav',
+    'audio/wave': 'audio/wav',
+    'audio/mpeg3': 'audio/mp3',
+    'audio/x-mpeg': 'audio/mpeg',
+  };
+  return aliases[base] ?? base;
+}
+
+const TRANSCRIBE_PROMPT =
+  'Transcribe this audio accurately. The speaker is listing foods, meals, drinks, and quantities they ate. Return only the clean transcript text with no extra commentary.';
+
 /**
- * Transcribes recorded meal audio using gemini-3.5-transcribe so the user can speak
- * their daily foods, inspect the calculated macros, and record them with one click.
+ * Transcribes recorded meal audio with the dedicated transcription model (audio only, no prompt),
+ * falling back to the main Gemini model with an instruction prompt if that model refuses.
  */
 export async function transcribeFoodAudio(userId, { audioBase64, mimeType }) {
   assertWithinRateLimit(userId);
   const ai = getGeminiClient();
-  const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-  try {
-    const response = await ai.models.generateContent({
-      model: env.transcribeModel || 'gemini-3.5-transcribe',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: mimeType || 'audio/webm',
-              data: audioBase64,
-            },
-          },
-          {
-            text: 'Transcribe this audio accurately. The speaker is listing foods, meals, drinks, and quantities they ate. Return only the clean transcript text with no extra commentary.',
-          },
-        ],
-      },
-      config: { abortSignal: signal },
-    });
-    const transcript = (response.text ?? '').trim();
-    if (!transcript) {
-      throw new HttpError(422, 'No speech was detected in the recording. Try speaking closer to the mic.');
+  const audioPart = { inlineData: { mimeType: normalizeAudioMime(mimeType), data: audioBase64 } };
+
+  const attempts = [
+    { model: env.transcribeModel || 'gemini-3.5-transcribe', parts: [audioPart] },
+    { model: env.geminiModel || 'gemini-4-hydrogen', parts: [audioPart, { text: TRANSCRIBE_PROMPT }] },
+  ];
+
+  let lastError = null;
+  for (const attempt of attempts) {
+    try {
+      const response = await ai.models.generateContent({
+        model: attempt.model,
+        contents: [{ role: 'user', parts: attempt.parts }],
+        config: { abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) },
+      });
+      const transcript = (response.text ?? '').trim();
+      if (!transcript) {
+        throw new HttpError(422, 'No speech was detected in the recording. Try speaking closer to the mic.');
+      }
+      return { transcript: transcript.slice(0, 500) };
+    } catch (err) {
+      lastError = err;
+      if (err instanceof HttpError) break;
+      if (err?.name === 'AbortError' || err?.name === 'TimeoutError') break;
+      console.warn(`[ai] Transcription with ${attempt.model} failed (${err?.status ?? 'error'}): ${err?.message ?? err}`);
     }
-    return { transcript: transcript.slice(0, 500) };
-  } catch (err) {
-    throw toHttpError(err, 'gemini-transcribe');
   }
+  throw toHttpError(lastError, 'gemini-transcribe');
 }

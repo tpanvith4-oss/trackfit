@@ -9,6 +9,7 @@ import { requestRestNotificationPermission } from '../../services/restBackground
 import { storage } from '../../services/storageService.js';
 import { ExerciseSetCard } from './ExerciseSetCard.jsx';
 import { RestTimerOverlay } from './RestTimerOverlay.jsx';
+import { TrainingInsightsCard } from './TrainingInsightsCard.jsx';
 import { WorkoutAnalyticsChart } from './WorkoutAnalyticsChart.jsx';
 
 const SPLIT_OPTIONS = Object.keys(SPLIT_DAY_LABELS);
@@ -181,8 +182,10 @@ export function WorkoutPanel() {
         )}
       </Card>
 
+      <TrainingInsightsCard refreshKey={historyTick} />
+
       {splitDay !== 'REST' && (
-        <Card title="Volume progression" subtitle={chartExercise ?? 'Pick an exercise by logging a set'}>
+        <Card title="Exercise progress" subtitle={chartExercise ?? 'Pick an exercise by logging a set'}>
           <div className="mb-3 flex flex-wrap gap-1.5">
             {(template?.exercises ?? []).map((exercise) => (
               <button

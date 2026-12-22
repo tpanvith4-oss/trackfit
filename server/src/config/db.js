@@ -2,8 +2,16 @@ import net from 'node:net';
 import { PrismaClient } from '@prisma/client';
 import { env, isProduction } from './env.js';
 import { createMemoryDb } from './memoryDb.js';
+import { HttpError } from '../utils/HttpError.js';
 
-const TCP_PROBE_TIMEOUT_MS = 500;
+// A sleeping managed Postgres can take a couple of seconds to accept TCP; 500 ms flipped real
+// deployments onto the throwaway in-memory store, so logged meals vanished on the next restart.
+const TCP_PROBE_TIMEOUT_MS = 3_000;
+const CONNECT_RETRY_DELAY_MS = 1_500;
+const CONNECT_ATTEMPTS = 3;
+// The in-memory store is a local-development convenience only. Deployed servers must never use it.
+const allowMemoryFallback = !isProduction && !process.env.RENDER;
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let activeClient = null;
 let initPromise = null;
@@ -36,30 +44,60 @@ async function isDatabaseReachable(databaseUrl) {
   }
 }
 
+async function connectPostgres() {
+  let lastError = null;
+  for (let attempt = 1; attempt <= CONNECT_ATTEMPTS; attempt += 1) {
+    const realClient = new PrismaClient({
+      datasourceUrl: env.databaseUrl,
+      log: isProduction ? ['error'] : ['warn', 'error'],
+    });
+    try {
+      await realClient.$connect();
+      return realClient;
+    } catch (err) {
+      lastError = err;
+      await realClient.$disconnect().catch(() => {});
+      if (attempt < CONNECT_ATTEMPTS) await wait(CONNECT_RETRY_DELAY_MS);
+    }
+  }
+  throw lastError;
+}
+
 async function resolveClient() {
   if (activeClient) return activeClient;
   if (!initPromise) {
     initPromise = (async () => {
-      if (await isDatabaseReachable(env.databaseUrl)) {
-        const realClient = new PrismaClient({
-          datasourceUrl: env.databaseUrl,
-          log: isProduction ? ['error'] : ['warn', 'error'],
-        });
+      if (!allowMemoryFallback) {
+        if (!env.databaseUrl) throw new HttpError(503, 'Database is not configured (DATABASE_URL is missing)');
         try {
-          await realClient.$connect();
-          activeClient = realClient;
+          activeClient = await connectPostgres();
+          usingMemoryFallback = false;
+          return activeClient;
+        } catch (err) {
+          console.error('[db] PostgreSQL connection failed:', err?.message ?? err);
+          throw new HttpError(503, 'Database is unavailable. Try again in a moment.');
+        }
+      }
+
+      if (await isDatabaseReachable(env.databaseUrl)) {
+        try {
+          activeClient = await connectPostgres();
           usingMemoryFallback = false;
           return activeClient;
         } catch {
-          await realClient.$disconnect().catch(() => {});
+          // fall through to the local in-memory store
         }
       }
 
       usingMemoryFallback = true;
       activeClient = createMemoryDb();
-      console.log('[db] PostgreSQL unavailable — using local in-memory store');
+      console.log('[db] PostgreSQL unavailable — using local in-memory store (development only)');
       return activeClient;
     })();
+    // A failed connect must not stick: the next request tries again.
+    initPromise.catch(() => {
+      initPromise = null;
+    });
   }
   return initPromise;
 }

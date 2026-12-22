@@ -8,12 +8,15 @@ import {
 
 export { createFoodEntry, getDateRangeForDay, getFoodLogsByDay, getFoodLogsRange };
 
-export function getLiveWsUrl(token) {
+export function getLiveWsUrl(token, { tz } = {}) {
   const base = new URL(API_BASE_URL);
   base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
-  base.pathname = '/api/live';
+  // Keep any path prefix the API is mounted under (e.g. https://host/trackfit).
+  base.pathname = `${base.pathname.replace(/\/+$/, '')}/api/live`;
   base.search = '';
+  base.hash = '';
   if (token) base.searchParams.set('token', token);
+  if (Number.isFinite(tz)) base.searchParams.set('tz', String(tz));
   return base.toString();
 }
 

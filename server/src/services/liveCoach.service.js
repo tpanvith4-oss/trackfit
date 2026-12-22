@@ -45,10 +45,8 @@ const GET_DAILY_SUMMARY_DECLARATION = {
   name: 'get_daily_summary',
   description:
     'Fetches the user’s live TrackFit nutrition totals logged today, daily calorie and protein targets, remaining budget, and latest recorded weight.',
-  parameters: {
-    type: Type.OBJECT,
-    properties: {},
-  },
+  // No `parameters`: Gemini rejects an OBJECT schema with empty `properties`, which closed the
+  // whole Live session during setup.
 };
 
 const round1 = (val) => Math.round((Number(val) || 0) * 10) / 10;
@@ -96,10 +94,19 @@ function normalizeMealDraft(args) {
   };
 }
 
-async function fetchUserSummary(userId) {
-  const startOfDay = new Date();
-  startOfDay.setHours(0, 0, 0, 0);
-  const endOfDay = new Date(startOfDay.getTime() + 86_400_000);
+const MAX_TZ_OFFSET_MIN = 14 * 60;
+
+/** Start/end of the user's local calendar day. `tzOffsetMin` is `Date#getTimezoneOffset()` from the client. */
+function userDayBounds(tzOffsetMin = 0, now = new Date()) {
+  const offset = Number.isFinite(tzOffsetMin) ? Math.max(-MAX_TZ_OFFSET_MIN, Math.min(MAX_TZ_OFFSET_MIN, tzOffsetMin)) : 0;
+  const localNow = new Date(now.getTime() - offset * 60_000);
+  localNow.setUTCHours(0, 0, 0, 0);
+  const startOfDay = new Date(localNow.getTime() + offset * 60_000);
+  return { startOfDay, endOfDay: new Date(startOfDay.getTime() + 86_400_000) };
+}
+
+async function fetchUserSummary(userId, tzOffsetMin = 0) {
+  const { startOfDay, endOfDay } = userDayBounds(tzOffsetMin);
 
   const [user, todayFoods, latestWeight] = await Promise.all([
     prisma.user.findUnique({
@@ -174,16 +181,44 @@ async function authenticateWsRequest(req) {
   }
 }
 
+const SETUP_TIMEOUT_MS = 20_000;
+const MAX_SESSIONS_PER_USER = 2;
+const ALLOWED_INPUT_RATES = new Set([8000, 16000, 22050, 24000, 32000, 44100, 48000]);
+const activeSessionsByUser = new Map();
+
+/** Turns a Gemini close/error event into a message the user can act on. */
+function describeGeminiFailure(event, fallback) {
+  const reason = String(event?.reason || event?.message || '').trim();
+  const code = event?.code;
+  if (/api[_ ]?key|permission|unauth|forbidden|PERMISSION_DENIED/i.test(reason)) {
+    return 'The Gemini API key on the server was rejected. Check GEMINI_API_KEY on the server.';
+  }
+  if (/quota|rate|RESOURCE_EXHAUSTED/i.test(reason)) {
+    return 'Gemini voice quota is used up for now. Try again in a little while.';
+  }
+  if (/not found|not supported|model/i.test(reason)) {
+    return `The voice model isn't available for this API key (${reason.slice(0, 160)}). Set GEMINI_LIVE_MODEL on the server.`;
+  }
+  if (reason) return `Voice coach stopped: ${reason.slice(0, 200)}`;
+  if (code && code !== 1000) return `${fallback} (code ${code}).`;
+  return fallback;
+}
+
 export function attachLiveCoachWebSocket(httpServer) {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
 
   httpServer.on('upgrade', async (req, socket, head) => {
-    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    let pathname;
+    try {
+      pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    } catch {
+      return;
+    }
     if (pathname !== '/api/live') return;
 
     const user = await authenticateWsRequest(req);
     if (!user) {
-      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
@@ -193,13 +228,25 @@ export function attachLiveCoachWebSocket(httpServer) {
     });
   });
 
-  wss.on('connection', async (clientWs, _req, user) => {
+  wss.on('connection', async (clientWs, req, user) => {
+    const url = new URL(req.url || '/', 'http://localhost');
+    const tzOffsetMin = Number.parseInt(url.searchParams.get('tz') ?? '0', 10) || 0;
+
     let session = null;
     let closed = false;
+    let ready = false;
+    let setupTimer = null;
+    const pendingInput = [];
+
+    const userSessions = activeSessionsByUser.get(user.id) ?? new Set();
+    activeSessionsByUser.set(user.id, userSessions);
 
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      clearTimeout(setupTimer);
+      userSessions.delete(clientWs);
+      if (userSessions.size === 0) activeSessionsByUser.delete(user.id);
       try {
         session?.close?.();
       } catch {
@@ -208,12 +255,64 @@ export function attachLiveCoachWebSocket(httpServer) {
       session = null;
     };
 
+    const failAndClose = (message) => {
+      if (closed) return;
+      sendJson(clientWs, { type: 'error', message });
+      cleanup();
+      try {
+        clientWs.close(1011, 'live-error');
+      } catch {
+        // ignore
+      }
+    };
+
     clientWs.on('close', cleanup);
     clientWs.on('error', cleanup);
 
+    if (userSessions.size >= MAX_SESSIONS_PER_USER) {
+      failAndClose('You already have a live voice session open. End it before starting another.');
+      return;
+    }
+    userSessions.add(clientWs);
+
+    const forwardInput = (msg) => {
+      if (!session) return;
+      if (msg.type === 'audio' && typeof msg.data === 'string' && msg.data.length > 0) {
+        const rate = ALLOWED_INPUT_RATES.has(Number(msg.rate)) ? Number(msg.rate) : 16000;
+        session.sendRealtimeInput({ audio: { data: msg.data, mimeType: `audio/pcm;rate=${rate}` } });
+      } else if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
+        session.sendRealtimeInput({ text: msg.text.trim().slice(0, 1000) });
+      } else if (msg.type === 'audio_end') {
+        session.sendRealtimeInput({ audioStreamEnd: true });
+      }
+    };
+
+    // Listen straight away: audio that arrives while Gemini is still setting up is buffered
+    // (a few seconds at most) instead of being dropped.
+    clientWs.on('message', (raw) => {
+      if (closed) return;
+      let msg;
+      try {
+        msg = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      if (!ready) {
+        if (pendingInput.length < 200) pendingInput.push(msg);
+        return;
+      }
+      try {
+        forwardInput(msg);
+      } catch (err) {
+        console.error('[live] Failed to forward client input:', err?.message ?? err);
+      }
+    });
+
     try {
       const ai = getGeminiClient();
-      const summary = await fetchUserSummary(user.id);
+      const summary = await fetchUserSummary(user.id, tzOffsetMin);
+      if (closed) return;
+
       const systemInstruction = `You are TrackFit's live voice nutrition and fitness coach speaking with ${summary.name}.
 Current daily context:
 - Calorie target: ${summary.dailyTargets.calories} kcal (logged so far: ${summary.loggedToday.calories} kcal, remaining: ${summary.remaining.calories} kcal)
@@ -222,9 +321,13 @@ Current daily context:
 
 Your job:
 1. Have natural, concise, energetic spoken conversations about what the user ate today, their macros, and their fitness progress.
-2. Whenever the user tells you any food or meal they ate or plan to log, IMMEDIATELY call the \`stage_meal_draft\` tool with accurate calories, protein, carbs, and fat for each item so the macros appear in the TrackFit UI. Tell them the totals aloud and let them know it is ready on screen to tap "Record Meal" to save.
+2. Whenever the user tells you any food or meal they ate or plan to log, call the \`stage_meal_draft\` tool with accurate calories, protein, carbs, and fat for each item so the macros appear in the TrackFit UI. Tell them the totals aloud and let them know it is ready on screen to tap "Record Meal" to save.
 3. Whenever the user asks about today's intake, remaining calories/protein, or progress, call \`get_daily_summary\` for fresh live numbers.
-4. Keep spoken answers crisp (2-3 short sentences) unless asked for deeper advice.`;
+4. Keep spoken answers crisp (2-3 short sentences) unless asked for deeper advice. Reply in English unless the user asks otherwise.`;
+
+      setupTimer = setTimeout(() => {
+        if (!ready) failAndClose('The voice coach took too long to start. Check your connection and try again.');
+      }, SETUP_TIMEOUT_MS);
 
       const sessionPromise = ai.live.connect({
         model: env.liveModel || 'gemini-3.8-live',
@@ -239,9 +342,7 @@ Your job:
           systemInstruction,
         },
         callbacks: {
-          onopen: () => {
-            sendJson(clientWs, { type: 'ready' });
-          },
+          onopen: () => {},
           onmessage: async (message) => {
             if (closed) return;
 
@@ -263,11 +364,15 @@ Your job:
             if (content?.turnComplete) {
               sendJson(clientWs, { type: 'turn_complete' });
             }
+            if (message?.goAway) {
+              sendJson(clientWs, { type: 'notice', message: 'Voice session is about to time out. Start again to keep talking.' });
+            }
 
             const calls = message?.toolCall?.functionCalls ?? [];
-            if (calls.length > 0 && session) {
-              const functionResponses = [];
-              for (const call of calls) {
+            if (calls.length === 0) return;
+            const functionResponses = [];
+            for (const call of calls) {
+              try {
                 if (call.name === 'stage_meal_draft') {
                   const draft = normalizeMealDraft(call.args);
                   sendJson(clientWs, { type: 'meal_draft', draft });
@@ -285,60 +390,68 @@ Your job:
                     },
                   });
                 } else if (call.name === 'get_daily_summary') {
-                  const fresh = await fetchUserSummary(user.id);
-                  functionResponses.push({
-                    id: call.id,
-                    name: call.name,
-                    response: fresh,
-                  });
+                  functionResponses.push({ id: call.id, name: call.name, response: await fetchUserSummary(user.id, tzOffsetMin) });
+                } else {
+                  functionResponses.push({ id: call.id, name: call.name, response: { error: 'Unknown tool' } });
                 }
+              } catch (err) {
+                console.error(`[live] Tool ${call.name} failed:`, err?.message ?? err);
+                functionResponses.push({ id: call.id, name: call.name, response: { error: 'Tool failed on the server' } });
               }
-              if (functionResponses.length > 0) {
-                session.sendToolResponse({ functionResponses });
-              }
+            }
+            try {
+              if (session && !closed) session.sendToolResponse({ functionResponses });
+            } catch (err) {
+              console.error('[live] sendToolResponse failed:', err?.message ?? err);
             }
           },
           onerror: (err) => {
-            console.error('[live] Gemini Live error:', err);
-            sendJson(clientWs, {
-              type: 'error',
-              message: err?.message || 'Live voice session encountered an error.',
-            });
+            console.error('[live] Gemini Live error:', err?.message ?? err);
+            failAndClose(describeGeminiFailure(err, 'The voice coach hit an error'));
           },
-          onclose: () => {
-            if (!closed) {
+          onclose: (event) => {
+            if (closed) return;
+            const normal = ready && (event?.code === 1000 || !event?.code) && !event?.reason;
+            if (normal) {
               sendJson(clientWs, { type: 'closed' });
+              cleanup();
               clientWs.close();
+              return;
             }
+            console.warn('[live] Gemini closed the session:', event?.code, event?.reason);
+            failAndClose(describeGeminiFailure(event, 'The voice coach disconnected'));
           },
         },
       });
 
       session = await sessionPromise;
-
-      clientWs.on('message', (raw) => {
-        if (closed || !session) return;
+      if (closed) {
         try {
-          const msg = JSON.parse(raw.toString());
-          if (msg.type === 'audio' && typeof msg.data === 'string') {
-            session.sendRealtimeInput({
-              audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' },
-            });
-          } else if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
-            session.sendRealtimeInput({ text: msg.text.trim() });
-          }
-        } catch (err) {
-          console.error('[live] Bad client message:', err);
+          session.close();
+        } catch {
+          // ignore
         }
-      });
+        return;
+      }
+
+      // `connect` resolves only after Gemini's setupComplete, so it's safe to stream now.
+      ready = true;
+      clearTimeout(setupTimer);
+      sendJson(clientWs, { type: 'ready' });
+      for (const msg of pendingInput.splice(0)) {
+        try {
+          forwardInput(msg);
+        } catch (err) {
+          console.error('[live] Failed to flush buffered input:', err?.message ?? err);
+        }
+      }
     } catch (err) {
       console.error('[live] Failed to start Gemini Live session:', err);
-      sendJson(clientWs, {
-        type: 'error',
-        message: err?.message || 'Could not start Gemini Live voice session. Check GEMINI_API_KEY in Settings > Secrets.',
-      });
-      cleanup();
-      clientWs.close();
+      failAndClose(
+        err?.status === 503 || /api key/i.test(err?.message ?? '')
+          ? 'Voice coach is not set up on the server yet: GEMINI_API_KEY is missing.'
+          : describeGeminiFailure(err, 'Could not start the voice coach'),
+      );
     }
   });
 
