@@ -1,0 +1,72 @@
+name: Frontend Deploy (Firebase Hosting)
+
+# Builds the React web app (client/) and publishes it to Firebase Hosting
+# (project trackfit-apk -> https://trackfit-apk.web.app).
+# Pull requests only build, so a broken build shows up before merge.
+# Pushes to main build and deploy to the live site.
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'client/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'firebase.json'
+      - '.firebaserc'
+      - '.github/workflows/frontend-firebase-deploy.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'client/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'firebase.json'
+      - '.firebaserc'
+      - '.github/workflows/frontend-firebase-deploy.yml'
+  workflow_dispatch: # Lets you deploy by hand from the Actions tab
+
+concurrency:
+  group: firebase-hosting-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-deploy:
+    name: Build web app and deploy to Firebase
+    runs-on: ubuntu-latest
+
+    env:
+      # The browser calls the API on Render. Override with a repository variable
+      # named VITE_API_BASE_URL (Settings > Secrets and variables > Actions > Variables).
+      VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://trackfit-o6zn.onrender.com' }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20.18'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web app
+        run: npm run build --workspace @trackfit/client
+
+      - name: Check build output
+        run: test -f client/dist/index.html
+
+      - name: Deploy to Firebase Hosting (live)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_TRACKFIT_APK }}
+          projectId: trackfit-apk
+          channelId: live

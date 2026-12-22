@@ -40,3 +40,5 @@ client/android/app/src/main/assets/public/
 Thumbs.db
 
 android/
+# Firebase CLI cache
+.firebase/
