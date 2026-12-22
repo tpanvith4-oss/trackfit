@@ -1,323 +1,368 @@
-import { useEffect, useState } from 'react';
-import {
-  ChevronDownIcon,
-  Cube3DIcon,
-  MaximizeIcon,
-  MinimizeIcon,
-  RefreshIcon,
-} from '../../components/icons.jsx';
-import { ThreeAnalyticsCanvas } from './ThreeAnalyticsCanvas.jsx';
+import { ChartColumn, ChartPie, Hand, Maximize2, Minimize2, Pause, Play, RefreshCw, RotateCcw, TrendingDown } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useAuth } from '../../context/AuthContext.jsx';
+import { useCountUp } from '../../hooks/useCountUp.js';
+import { getCutProtocol } from '../weight/constants.js';
+import { LAB_COLORS, LabEngine } from './labEngine.js';
 import { useAnalyticsData } from './useAnalyticsData.js';
 
-const SCENES = [
-  { id: 'skyline', label: '14d Skyline', subtitle: 'Stacked daily macros + active burn halos + calorie budget rail' },
-  { id: 'macroCore', label: 'Macro Core', subtitle: '3D metabolic gyroscope rings + 4 protocol habit satellites' },
-  { id: 'trajectory', label: 'Cut Trajectory', subtitle: '10-week protocol curve vs actual weight & waist milestones' },
+const VIEWS = [
+  { id: 'calories', label: 'Calories', Icon: ChartColumn, caption: 'Daily calories, split by macro, against your goal' },
+  { id: 'macros', label: 'Macros', Icon: ChartPie, caption: 'Where your calories come from' },
+  { id: 'weight', label: 'Weight', Icon: TrendingDown, caption: 'Weigh-ins over time and your target zone' },
 ];
 
-const CAMERA_VIEWS = [
-  { id: 'iso', label: 'Iso' },
-  { id: 'top', label: 'Top' },
-  { id: 'low', label: 'Low' },
-];
-
-const TONE_CLASS = {
+const TONE_TEXT = {
   emerald: 'text-emerald-300',
   sky: 'text-sky-300',
   amber: 'text-amber-300',
   rose: 'text-rose-300',
+  indigo: 'text-indigo-300',
   slate: 'text-slate-100',
 };
 
-export function Analytics3DPanel() {
-  const { dataset, effectiveMode, hasLiveData, loading, setDataMode, reload } = useAnalyticsData();
-  const [sceneMode, setSceneMode] = useState('skyline');
-  const [cameraPreset, setCameraPreset] = useState('iso');
-  const [presetTrigger, setPresetTrigger] = useState(0);
-  const [autoOrbit, setAutoOrbit] = useState(true);
-  const [explodeFactor, setExplodeFactor] = useState(0);
-  const [controlsOpen, setControlsOpen] = useState(true);
-  const [insightsOpen, setInsightsOpen] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
-  const [selectedItem, setSelectedItem] = useState(null);
-  const [hoveredItem, setHoveredItem] = useState(null);
+const LEGENDS = {
+  calories: [
+    { label: 'Protein', color: LAB_COLORS.protein },
+    { label: 'Carbs', color: LAB_COLORS.carbs },
+    { label: 'Fat', color: LAB_COLORS.fat },
+    { label: 'Goal', color: LAB_COLORS.target, line: true },
+  ],
+  macros: [
+    { label: 'Protein', color: LAB_COLORS.protein },
+    { label: 'Carbs', color: LAB_COLORS.carbs },
+    { label: 'Fat', color: LAB_COLORS.fat },
+  ],
+  weight: [
+    { label: 'Weight', color: LAB_COLORS.weight },
+    { label: 'Target zone', color: LAB_COLORS.target, line: true },
+  ],
+};
 
-  const activeSceneMeta = SCENES.find((s) => s.id === sceneMode) ?? SCENES[0];
-  const inspected = hoveredItem ?? selectedItem;
+const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
-  // Keyboard shortcut: 'H' toggles HUD controls, 'Escape' exits fullscreen
+function useThemeName() {
+  const [theme, setTheme] = useState(() => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'));
   useEffect(() => {
-    const onKeyDown = (e) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.key === 'h' || e.key === 'H') {
-        setControlsOpen((open) => !open);
-      } else if (e.key === 'Escape' && fullscreen) {
-        setFullscreen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [fullscreen]);
+    const observer = new MutationObserver(() => {
+      setTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+    });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, []);
+  return theme;
+}
 
-  const handleCameraPreset = (presetId) => {
-    setCameraPreset(presetId);
-    setPresetTrigger((n) => n + 1);
-  };
+function KpiTile({ label, value, suffix, caption, tone = 'slate', delay = 0 }) {
+  const animated = useCountUp(value, { duration: 900, delay });
+  return (
+    <div className="lab-rise min-w-0 rounded-2xl border border-slate-800 bg-slate-900/70 px-3 py-3" style={{ animationDelay: `${delay}ms` }}>
+      <p className="truncate text-[11px] font-medium uppercase tracking-wide text-slate-500">{label}</p>
+      <p className={`mt-1 truncate text-2xl font-bold tabular-nums ${TONE_TEXT[tone]}`}>
+        {Math.round(animated).toLocaleString()}
+        {suffix && <span className="ml-0.5 text-xs font-medium text-slate-400">{suffix}</span>}
+      </p>
+      {caption && <p className="truncate text-[11px] text-slate-500">{caption}</p>}
+    </div>
+  );
+}
+
+function buildInsights(dataset) {
+  const { daily, targets, kpis } = dataset;
+  const last7 = daily.slice(-7).filter((d) => d.calories > 0);
+  const lines = [];
+  if (last7.length > 0 && targets.calories) {
+    const onTarget = last7.filter((d) => Math.abs(d.calories - targets.calories) <= targets.calories * 0.1).length;
+    lines.push(
+      `You were within 10% of your ${targets.calories.toLocaleString()} kcal goal on ${onTarget} of the last ${last7.length} logged days.`,
+    );
+  }
+  if (kpis.avgProtein7d > 0 && targets.proteinG) {
+    lines.push(`Protein averaged ${kpis.avgProtein7d} g a day, ${kpis.proteinAdherencePct}% of your ${targets.proteinG} g target.`);
+  }
+  const best = [...last7].sort((a, b) => b.calories - a.calories)[0];
+  if (best) lines.push(`Your highest day this week was ${best.weekday} at ${best.calories.toLocaleString()} kcal.`);
+  if (kpis.avgActiveBurn7d > 0) lines.push(`You burned about ${kpis.avgActiveBurn7d} active kcal a day on average.`);
+  if (lines.length === 0) lines.push('Log meals and weigh-ins for a few days and your patterns will show up here.');
+  return lines.slice(0, 3);
+}
+
+export function Analytics3DPanel() {
+  const { user } = useAuth();
+  const protocol = useMemo(() => getCutProtocol(user), [user]);
+  const { dataset, effectiveMode, hasLiveData, loading, setDataMode, reload } = useAnalyticsData();
+  const theme = useThemeName();
+  const [view, setView] = useState('calories');
+  const [macroRange, setMacroRange] = useState('today');
+  const [selected, setSelected] = useState(null);
+  const [autoRotate, setAutoRotate] = useState(() => !prefersReducedMotion());
+  const [expanded, setExpanded] = useState(false);
+  const [engineError, setEngineError] = useState(null);
+  const [engineKey, setEngineKey] = useState(0);
+  const mountRef = useRef(null);
+  const engineRef = useRef(null);
+
+  const viewMeta = VIEWS.find((v) => v.id === view) ?? VIEWS[0];
+
+  const viewData = useMemo(() => {
+    if (view === 'calories') {
+      return { days: dataset.daily, target: dataset.targets.calories };
+    }
+    if (view === 'macros') {
+      const source = macroRange === 'today' ? [dataset.today] : dataset.daily.slice(-7).filter((d) => d.calories > 0);
+      const n = Math.max(source.length, 1);
+      const avg = (field) => source.reduce((sum, d) => sum + (Number(d?.[field]) || 0), 0) / n;
+      return {
+        protein: avg('proteinG'),
+        carbs: avg('carbsG'),
+        fat: avg('fatG'),
+        totalCalories: avg('calories'),
+        title: macroRange === 'today' ? 'Today' : '7-day average',
+      };
+    }
+    return { points: dataset.weightSeries ?? [], targetMin: protocol.targetMinKg, targetMax: protocol.targetMaxKg };
+  }, [view, macroRange, dataset, protocol]);
+
+  // One engine per mount (or per retry after a WebGL failure).
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return undefined;
+    setEngineError(null);
+    const engine = new LabEngine(container, { onSelect: setSelected, onError: setEngineError });
+    engineRef.current = engine;
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, [engineKey]);
+
+  useEffect(() => {
+    if (loading) return;
+    engineRef.current?.show(view, viewData);
+  }, [view, viewData, loading, engineKey]);
+
+  useEffect(() => {
+    engineRef.current?.setTheme(theme);
+  }, [theme, engineKey]);
+  useEffect(() => {
+    engineRef.current?.setAutoRotate(autoRotate);
+  }, [autoRotate, engineKey]);
+  useEffect(() => {
+    engineRef.current?.resize();
+  }, [expanded]);
+
+  useEffect(() => {
+    if (!expanded) return undefined;
+    const onKey = (event) => {
+      if (event.key === 'Escape') setExpanded(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [expanded]);
 
   const kpis = dataset.kpis;
-  const latest = dataset.latestMeasurement;
+  const insights = useMemo(() => buildInsights(dataset), [dataset]);
+  const isSample = effectiveMode === 'sample';
 
   return (
-    <div
-      className={
-        fullscreen
-          ? 'fixed inset-0 z-40 flex flex-col bg-[#0b1220]'
-          : 'relative flex h-[calc(100vh-8.25rem)] min-h-[520px] w-full flex-col overflow-hidden bg-[#0b1220]'
-      }
-    >
-      {/* Full-bleed WebGL Viewport */}
-      <div className="relative flex-1 overflow-hidden">
-        <ThreeAnalyticsCanvas
-          sceneMode={sceneMode}
-          dataset={dataset}
-          cameraPreset={cameraPreset}
-          presetTrigger={presetTrigger}
-          autoOrbit={autoOrbit}
-          explodeFactor={explodeFactor}
-          onSelectItem={setSelectedItem}
-          onHoverItem={setHoveredItem}
-        />
-
-        {/* Minimal Top-Left Scene Title & Quick Status */}
-        <div className="pointer-events-none absolute top-3 left-3 z-10 flex max-w-[calc(100%-6.5rem)] flex-col gap-2">
-          <div className="pointer-events-auto inline-flex items-center gap-2 rounded-xl border border-slate-700/90 bg-slate-950/92 px-3 py-1.5 shadow-lg">
-            <Cube3DIcon className="size-4 shrink-0 text-sky-400" />
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="truncate text-xs font-semibold tracking-wide text-slate-100">
-                  TrackFit 3D Lab · {activeSceneMeta.label}
-                </h2>
-                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
-                  {effectiveMode === 'live' ? 'My Data' : 'Sample 14d'}
-                </span>
-              </div>
-              <p className="hidden truncate text-[11px] text-slate-400 sm:block">{activeSceneMeta.subtitle}</p>
-            </div>
-          </div>
-
-          {/* Click / Hover Datum Readout */}
-          {inspected && (
-            <div className="pointer-events-auto max-w-xs rounded-xl border border-slate-700/90 bg-slate-950/92 px-3 py-2 shadow-lg">
-              <div className="flex items-baseline justify-between gap-2">
-                <p className="text-xs font-semibold text-slate-100">{inspected.title}</p>
-                <span className="text-[11px] tabular-nums text-slate-400">{inspected.subtitle}</span>
-              </div>
-              {Array.isArray(inspected.metrics) && inspected.metrics.length > 0 && (
-                <div className="mt-1.5 grid grid-cols-3 gap-x-3 gap-y-1">
-                  {inspected.metrics.map((m) => (
-                    <div key={m.label} className="min-w-0">
-                      <span className="block text-[9px] uppercase tracking-wider text-slate-400">{m.label}</span>
-                      <span className={`block text-[11px] font-semibold tabular-nums ${TONE_CLASS[m.tone] ?? 'text-slate-100'}`}>
-                        {m.value}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+    <div className="mx-auto w-full max-w-3xl space-y-4 px-4 pt-4">
+      <header className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-xl font-bold tracking-tight text-slate-100">3D Lab</h1>
+          <p className="text-sm text-slate-400">Your last 14 days, in three dimensions</p>
         </div>
-
-        {/* Top-Right Compact Viewport Actions */}
-        <div className="absolute top-3 right-3 z-10 flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setDataMode(isSample ? 'live' : 'sample')}
+            disabled={!hasLiveData && isSample}
+            className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition disabled:cursor-default ${
+              isSample
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+            }`}
+            title={hasLiveData ? 'Switch between your data and sample data' : 'Showing sample data until you log something'}
+          >
+            {isSample ? 'Sample data' : 'My data'}
+          </button>
           <button
             type="button"
             onClick={reload}
             disabled={loading}
-            aria-label="Refresh analytics data"
-            title="Refresh TrackFit data"
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700/90 bg-slate-950/92 text-slate-300 transition hover:border-slate-500 hover:text-slate-100 disabled:opacity-50"
+            aria-label="Refresh data"
+            className="flex size-9 items-center justify-center rounded-full border border-slate-700 bg-slate-900/70 text-slate-300 transition hover:text-slate-100 disabled:opacity-50"
           >
-            <RefreshIcon className={`size-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setFullscreen((f) => !f)}
-            aria-label={fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-            title={fullscreen ? 'Exit fullscreen (Esc)' : 'Fullscreen 3D Studio'}
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700/90 bg-slate-950/92 text-slate-300 transition hover:border-slate-500 hover:text-slate-100"
-          >
-            {fullscreen ? <MinimizeIcon className="size-4" /> : <MaximizeIcon className="size-4" />}
+            <RefreshCw className={`size-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
+      </header>
 
-        {/* Optional Cross-Metric Insights Strip (only shown when toggled) */}
-        {insightsOpen && (
-          <div className="absolute inset-x-3 bottom-20 z-10 mx-auto max-w-4xl rounded-xl border border-slate-700/90 bg-slate-950/95 p-3 shadow-2xl">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-sky-300">
-                Cross-Metric Telemetry · 7-Day Rolling & Cut Protocol
-              </p>
-              <button
-                type="button"
-                onClick={() => setInsightsOpen(false)}
-                className="text-[11px] font-medium text-slate-400 hover:text-slate-200"
-              >
-                Close
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-              <div className="rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-2">
-                <p className="text-[10px] uppercase tracking-wider text-slate-400">7d Avg Intake</p>
-                <p className="text-sm font-bold tabular-nums text-slate-100">{kpis.avgCalories7d} kcal</p>
-                <p className="text-[10px] tabular-nums text-slate-400">Target {dataset.targets.calories}</p>
-              </div>
-              <div className="rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-2">
-                <p className="text-[10px] uppercase tracking-wider text-slate-400">Protein Adherence</p>
-                <p className="text-sm font-bold tabular-nums text-emerald-300">{kpis.proteinAdherencePct}%</p>
-                <p className="text-[10px] tabular-nums text-slate-400">{kpis.avgProtein7d}g / {dataset.targets.proteinG}g</p>
-              </div>
-              <div className="rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-2">
-                <p className="text-[10px] uppercase tracking-wider text-slate-400">Active Burn</p>
-                <p className="text-sm font-bold tabular-nums text-rose-300">{kpis.avgActiveBurn7d} kcal</p>
-                <p className="text-[10px] tabular-nums text-slate-400">Net {kpis.avgNetBalance7d} kcal</p>
-              </div>
-              <div className="rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-2">
-                <p className="text-[10px] uppercase tracking-wider text-slate-400">Habit Adherence</p>
-                <p className="text-sm font-bold tabular-nums text-sky-300">{kpis.avgHabitScore}%</p>
-                <p className="text-[10px] text-slate-400">Water · Cr · Vacuums</p>
-              </div>
-              <div className="rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-2">
-                <p className="text-[10px] uppercase tracking-wider text-slate-400">Waist & BF%</p>
-                <p className="text-sm font-bold tabular-nums text-amber-300">
-                  {latest?.waistUmbilicalCm ? `${latest.waistUmbilicalCm} cm` : '—'}
-                </p>
-                <p className="text-[10px] tabular-nums text-slate-400">
-                  {latest?.estimatedBfPct ? `${latest.estimatedBfPct}% Navy BF` : `Week ${dataset.currentWeek}/10`}
-                </p>
-              </div>
-              <div className="rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-2">
-                <p className="text-[10px] uppercase tracking-wider text-slate-400">Muscle Readiness</p>
-                <p className="text-sm font-bold tabular-nums text-emerald-300">{kpis.recoveryPct}%</p>
-                <p className="text-[10px] text-slate-400">{kpis.loggedDaysCount}/14d logged</p>
-              </div>
-            </div>
+      <div role="tablist" aria-label="3D view" className="grid grid-cols-3 gap-1 rounded-2xl border border-slate-800 bg-slate-900/70 p-1">
+        {VIEWS.map(({ id, label, Icon }) => {
+          const active = id === view;
+          return (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setView(id)}
+              className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-sm font-semibold transition ${
+                active ? 'bg-slate-100 text-slate-950 shadow-sm' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Icon className="size-4" />
+              {label}
+            </button>
+          );
+        })}
+      </div>
+
+      <section
+        className={
+          expanded
+            ? 'lab-stage fixed inset-0 z-40'
+            : 'lab-stage relative h-[clamp(340px,54vh,540px)] overflow-hidden rounded-3xl border border-slate-800 shadow-2xl shadow-black/30'
+        }
+        aria-label={`3D chart: ${viewMeta.caption}`}
+      >
+        <div ref={mountRef} key={engineKey} className="absolute inset-0" />
+
+        {(loading || engineError) && (
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 px-6 text-center">
+            {engineError ? (
+              <>
+                <p className="text-sm text-slate-300">{engineError.message}</p>
+                <button
+                  type="button"
+                  onClick={() => setEngineKey((k) => k + 1)}
+                  className="rounded-full border border-slate-600 px-4 py-1.5 text-xs font-semibold text-slate-200 hover:border-slate-400"
+                >
+                  Retry
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="lab-loader" aria-hidden />
+                <p className="text-xs text-slate-400">Building your 3D view…</p>
+              </>
+            )}
           </div>
         )}
 
-        {/* Unified Collapsible Bottom Control Dock */}
-        <div className="pointer-events-none absolute inset-x-3 bottom-3 z-10 flex flex-col items-center">
-          <div className="pointer-events-auto w-full max-w-4xl">
-            <div className="flex justify-center">
-              <button
-                type="button"
-                onClick={() => setControlsOpen((o) => !o)}
-                className="inline-flex items-center gap-1.5 rounded-t-lg border border-b-0 border-slate-700/90 bg-slate-950/92 px-3 py-1 text-[11px] font-medium text-slate-300 transition hover:text-slate-100"
-              >
-                <ChevronDownIcon className={`size-3.5 transition-transform ${controlsOpen ? '' : 'rotate-180'}`} />
-                {controlsOpen ? 'Hide Controls' : 'Show Controls'}
-              </button>
-            </div>
-
-            {controlsOpen && (
-              <div className="rounded-xl border border-slate-700/90 bg-slate-950/94 px-3 py-2.5 shadow-2xl">
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  {/* Scene Mode Switcher */}
-                  <div className="flex items-center gap-1 rounded-lg bg-slate-900 p-0.5">
-                    {SCENES.map((s) => {
-                      const active = sceneMode === s.id;
-                      return (
-                        <button
-                          key={s.id}
-                          type="button"
-                          onClick={() => setSceneMode(s.id)}
-                          className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                            active
-                              ? 'bg-sky-500 text-slate-950'
-                              : 'text-slate-300 hover:bg-slate-800 hover:text-slate-100'
-                          }`}
-                        >
-                          {s.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Camera Presets + Auto Orbit */}
-                  <div className="flex items-center gap-1">
-                    {CAMERA_VIEWS.map((v) => (
-                      <button
-                        key={v.id}
-                        type="button"
-                        onClick={() => handleCameraPreset(v.id)}
-                        className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-                          cameraPreset === v.id
-                            ? 'border-sky-500/70 bg-sky-500/15 text-sky-300'
-                            : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
-                        }`}
-                      >
-                        {v.label}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => setAutoOrbit((o) => !o)}
-                      className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-                        autoOrbit
-                          ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
-                          : 'border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-500'
-                      }`}
-                    >
-                      Orbit
-                    </button>
-                  </div>
-
-                  {/* Exploded Layer Slider */}
-                  <label className="flex items-center gap-2 text-[11px] font-medium text-slate-300">
-                    <span>Explode</span>
-                    <input
-                      type="range"
-                      min="0"
-                      max="1"
-                      step="0.01"
-                      value={explodeFactor}
-                      onChange={(e) => setExplodeFactor(parseFloat(e.target.value))}
-                      className="h-1.5 w-20 accent-sky-400"
-                    />
-                  </label>
-
-                  {/* Data Source Toggle + Insights Sheet Button */}
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setDataMode(effectiveMode === 'live' ? 'sample' : 'live')}
-                      title={
-                        hasLiveData
-                          ? 'Toggle between your logged TrackFit data and a 14-day sample preview'
-                          : 'Log meals or toggle to preview populated 14-day sample data'
-                      }
-                      className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:border-slate-500"
-                    >
-                      {effectiveMode === 'live' ? 'View Sample' : 'Use My Data'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setInsightsOpen((o) => !o)}
-                      className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition ${
-                        insightsOpen
-                          ? 'border-sky-400 bg-sky-500/20 text-sky-200'
-                          : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-500'
-                      }`}
-                    >
-                      KPIs
-                    </button>
-                  </div>
-                </div>
+        <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex items-start justify-between gap-2">
+          <div className="lab-glass pointer-events-auto max-w-[72%] rounded-2xl px-3 py-2">
+            <p className="text-sm font-semibold text-slate-100">{viewMeta.label}</p>
+            <p className="text-[11px] leading-snug text-slate-400">{viewMeta.caption}</p>
+            {view === 'macros' && (
+              <div className="mt-2 flex gap-1">
+                {[
+                  { id: 'today', label: 'Today' },
+                  { id: 'week', label: '7-day avg' },
+                ].map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => setMacroRange(option.id)}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                      macroRange === option.id ? 'bg-slate-100 text-slate-950' : 'bg-slate-800/80 text-slate-300'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
               </div>
             )}
           </div>
+          <div className="pointer-events-auto flex flex-col gap-1.5">
+            <button
+              type="button"
+              onClick={() => setExpanded((e) => !e)}
+              aria-label={expanded ? 'Exit full screen' : 'Full screen'}
+              className="lab-glass lab-icon-btn"
+            >
+              {expanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAutoRotate((r) => !r)}
+              aria-label={autoRotate ? 'Stop rotating' : 'Rotate automatically'}
+              className="lab-glass lab-icon-btn"
+            >
+              {autoRotate ? <Pause className="size-4" /> : <Play className="size-4" />}
+            </button>
+            <button type="button" onClick={() => engineRef.current?.resetCamera()} aria-label="Reset view" className="lab-glass lab-icon-btn">
+              <RotateCcw className="size-4" />
+            </button>
+          </div>
         </div>
+
+        <div className="pointer-events-none absolute inset-x-3 bottom-3 z-10 flex flex-col items-start gap-2">
+          {selected ? (
+            <div key={selected.title + selected.subtitle} className="lab-glass lab-pop pointer-events-auto w-full max-w-sm rounded-2xl px-3 py-2.5" role="status">
+              <div className="flex items-baseline justify-between gap-2">
+                <p className="text-sm font-semibold text-slate-100">{selected.title}</p>
+                <span className="text-[11px] text-slate-400">{selected.subtitle}</span>
+              </div>
+              <div className="mt-1.5 grid grid-cols-3 gap-x-3 gap-y-1.5">
+                {selected.metrics.map((metric) => (
+                  <div key={metric.label} className="min-w-0">
+                    <span className="block text-[10px] uppercase tracking-wide text-slate-500">{metric.label}</span>
+                    <span className={`block truncate text-xs font-semibold tabular-nums ${TONE_TEXT[metric.tone] ?? 'text-slate-100'}`}>
+                      {metric.value}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <p className="lab-glass inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] text-slate-300">
+              <Hand className="size-3.5" />
+              Drag to turn · pinch to zoom · tap for details
+            </p>
+          )}
+          <ul className="lab-glass flex flex-wrap gap-x-3 gap-y-1 rounded-full px-3 py-1.5">
+            {LEGENDS[view].map((item) => (
+              <li key={item.label} className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+                <span aria-hidden className={item.line ? 'h-0.5 w-3 rounded-full' : 'size-2.5 rounded-full'} style={{ backgroundColor: item.color }} />
+                {item.label}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </section>
+
+      {isSample && !loading && (
+        <p className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          You're seeing sample data. Log meals and weigh-ins, and this lab switches to your own numbers.
+        </p>
+      )}
+
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <KpiTile label="Avg intake" value={kpis.avgCalories7d} suffix="kcal" caption={`Goal ${dataset.targets.calories.toLocaleString()}`} />
+        <KpiTile
+          label="Protein"
+          value={kpis.proteinAdherencePct}
+          suffix="%"
+          caption={`${kpis.avgProtein7d} g of ${dataset.targets.proteinG} g`}
+          tone="indigo"
+          delay={80}
+        />
+        <KpiTile label="Active burn" value={kpis.avgActiveBurn7d} suffix="kcal" caption="Daily average" tone="sky" delay={160} />
+        <KpiTile label="Days logged" value={kpis.loggedDaysCount} suffix="/14" caption="Last two weeks" tone="emerald" delay={240} />
       </div>
+
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+        <h2 className="text-sm font-semibold text-slate-100">What the numbers say</h2>
+        <ul className="mt-2 space-y-2">
+          {insights.map((line, index) => (
+            <li key={line} className="lab-rise flex gap-2 text-sm text-slate-300" style={{ animationDelay: `${120 + index * 90}ms` }}>
+              <span aria-hidden className="mt-1.5 size-1.5 shrink-0 rounded-full bg-emerald-400" />
+              {line}
+            </li>
+          ))}
+        </ul>
+      </section>
     </div>
   );
 }

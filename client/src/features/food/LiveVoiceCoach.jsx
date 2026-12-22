@@ -40,7 +40,7 @@ function pcm16Base64ToFloat32(base64) {
 
 /**
  * Real-time bidirectional voice nutrition coach powered by Gemini Live API (gemini-3.8-live).
- * Streams 16kHz PCM mic audio to the server WebSocket and plays back 24kHz PCM responses gaplessly.
+ * Streams PCM mic audio (at the device's native rate; Gemini resamples) to the server WebSocket and plays back 24kHz PCM responses gaplessly.
  * When the coach stages a meal via tool calling, `onMealDraft` displays the calculated macros
  * in the UI so the user can inspect and click "Record Meal" to save.
  */
@@ -166,95 +166,149 @@ export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = f
     setSavedNotice(null);
     setStatus('connecting');
 
+    // Audio contexts must be created inside the tap itself: iOS Safari and Android WebViews keep a
+    // context created after an `await` suspended, which left the mic silent and the coach mute.
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx || !navigator.mediaDevices?.getUserMedia) {
+      setError(new Error('This browser does not support live audio. Try Chrome, or type your meal below instead.'));
+      setStatus('idle');
+      return;
+    }
+    let inputCtx;
+    let outputCtx;
+    try {
+      // Native rate for the mic: Firefox and some WebViews refuse to connect a mic stream to a
+      // context running at a different rate (the old 16 kHz context failed silently there).
+      inputCtx = new AudioCtx();
+      outputCtx = new AudioCtx({ sampleRate: 24000 });
+    } catch {
+      outputCtx = outputCtx ?? new AudioCtx();
+    }
+    inputCtxRef.current = inputCtx;
+    outputCtxRef.current = outputCtx;
+    inputCtx.resume?.().catch(() => {});
+    outputCtx.resume?.().catch(() => {});
+    nextStartTimeRef.current = outputCtx.currentTime;
+
+    let gotReady = false;
+    let reportedError = false;
+    const fail = (message) => {
+      if (reportedError) return;
+      reportedError = true;
+      setError(new Error(message));
+      disconnect();
+    };
+
     try {
       const token = await getAuthToken();
       if (!token) throw new Error('Sign in first to start a live voice session.');
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+        });
+      } catch (micErr) {
+        throw new Error(
+          micErr?.name === 'NotAllowedError'
+            ? 'Microphone permission was denied. Allow mic access for TrackFit and try again.'
+            : 'Could not open the microphone. Check that no other app is using it.',
+        );
+      }
+      if (inputCtxRef.current !== inputCtx) {
+        // The user pressed End while we were waiting for the mic.
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
 
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      const inputCtx = new AudioCtx({ sampleRate: 16000 });
-      const outputCtx = new AudioCtx({ sampleRate: 24000 });
-      inputCtxRef.current = inputCtx;
-      outputCtxRef.current = outputCtx;
-      nextStartTimeRef.current = outputCtx.currentTime;
-
-      const ws = new WebSocket(getLiveWsUrl(token));
+      const ws = new WebSocket(getLiveWsUrl(token, { tz: new Date().getTimezoneOffset() }));
       wsRef.current = ws;
 
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.type === 'ready') {
-            setStatus('live');
-            const source = inputCtx.createMediaStreamSource(stream);
-            const processor = inputCtx.createScriptProcessor(4096, 1, 1);
-            processorRef.current = processor;
+      const startMicStreaming = () => {
+        const source = inputCtx.createMediaStreamSource(stream);
+        const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+        const rate = Math.round(inputCtx.sampleRate);
+        processorRef.current = processor;
 
-            processor.onaudioprocess = (audioEvent) => {
-              if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-              const channel = audioEvent.inputBuffer.getChannelData(0);
-              if (mutedRef.current) {
-                setMicLevel(0);
-                return;
-              }
-              let sumSq = 0;
-              for (let i = 0; i < channel.length; i += 1) {
-                sumSq += channel[i] * channel[i];
-              }
-              const rms = Math.sqrt(sumSq / channel.length);
-              setMicLevel(Math.min(1, rms * 5.5));
-              wsRef.current.send(JSON.stringify({ type: 'audio', data: float32ToPcm16Base64(channel) }));
-            };
-
-            source.connect(processor);
-            processor.connect(inputCtx.destination);
-          } else if (msg.type === 'audio' && msg.data) {
-            scheduleOutputAudio(msg.data);
-          } else if (msg.type === 'input_transcript' && msg.text) {
-            appendTranscript('user', msg.text);
-          } else if (msg.type === 'output_transcript' && msg.text) {
-            appendTranscript('coach', msg.text);
-          } else if (msg.type === 'turn_complete') {
-            finalizeTurns();
-          } else if (msg.type === 'interrupted') {
-            stopOutputPlayback();
-            finalizeTurns();
-          } else if (msg.type === 'meal_draft' && msg.draft) {
-            setStagedDraft(msg.draft);
-            setSavedNotice(null);
-            onMealDraftRef.current?.(msg.draft);
-          } else if (msg.type === 'error') {
-            setError(new Error(msg.message || 'Voice session error.'));
-            disconnect();
-          } else if (msg.type === 'closed') {
-            disconnect();
+        processor.onaudioprocess = (audioEvent) => {
+          if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+          const channel = audioEvent.inputBuffer.getChannelData(0);
+          if (mutedRef.current) {
+            setMicLevel(0);
+            return;
           }
+          let sumSq = 0;
+          for (let i = 0; i < channel.length; i += 1) {
+            sumSq += channel[i] * channel[i];
+          }
+          const rms = Math.sqrt(sumSq / channel.length);
+          setMicLevel(Math.min(1, rms * 5.5));
+          wsRef.current.send(JSON.stringify({ type: 'audio', rate, data: float32ToPcm16Base64(channel) }));
+        };
+
+        source.connect(processor);
+        processor.connect(inputCtx.destination);
+      };
+
+      ws.onmessage = (event) => {
+        let msg;
+        try {
+          msg = JSON.parse(event.data);
         } catch {
-          // ignore malformed messages
+          return;
+        }
+        if (msg.type === 'ready') {
+          gotReady = true;
+          setStatus('live');
+          try {
+            startMicStreaming();
+          } catch (audioErr) {
+            console.error('[live] Mic streaming failed', audioErr);
+            fail('Could not stream your microphone. Try again, or type your meal below.');
+          }
+        } else if (msg.type === 'audio' && msg.data) {
+          scheduleOutputAudio(msg.data);
+        } else if (msg.type === 'input_transcript' && msg.text) {
+          appendTranscript('user', msg.text);
+        } else if (msg.type === 'output_transcript' && msg.text) {
+          appendTranscript('coach', msg.text);
+        } else if (msg.type === 'turn_complete') {
+          finalizeTurns();
+        } else if (msg.type === 'interrupted') {
+          stopOutputPlayback();
+          finalizeTurns();
+        } else if (msg.type === 'meal_draft' && msg.draft) {
+          setStagedDraft(msg.draft);
+          setSavedNotice(null);
+          onMealDraftRef.current?.(msg.draft);
+        } else if (msg.type === 'notice' && msg.message) {
+          setSavedNotice(msg.message);
+        } else if (msg.type === 'error') {
+          fail(msg.message || 'Voice session error.');
+        } else if (msg.type === 'closed') {
+          disconnect();
         }
       };
 
       ws.onerror = () => {
-        setError(new Error('Could not connect to the Live voice coach.'));
-        disconnect();
+        // A close event always follows; report there so we can tell auth failures apart.
       };
 
-      ws.onclose = () => {
-        if (wsRef.current === ws) {
-          disconnect();
+      ws.onclose = (event) => {
+        if (wsRef.current !== ws) return;
+        if (!gotReady && !reportedError) {
+          fail(
+            event.code === 1006
+              ? 'Could not reach the voice coach server. If the server was asleep, wait a few seconds and try again.'
+              : 'The voice coach closed the connection before it started. Sign in again and retry.',
+          );
+          return;
         }
+        disconnect();
       };
     } catch (err) {
-      setError(err instanceof Error ? err : new Error('Microphone permission or Live session failed.'));
-      disconnect();
+      fail(err instanceof Error ? err.message : 'Microphone permission or Live session failed.');
     }
   }, [appendTranscript, disconnect, finalizeTurns, scheduleOutputAudio, status, stopOutputPlayback]);
 

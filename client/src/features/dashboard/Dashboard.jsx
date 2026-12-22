@@ -1,16 +1,29 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { DateNavigator } from '../../components/common/DateNavigator.jsx';
 import { ActivityIcon, Cube3DIcon, FlameIcon, MoonIcon, ScaleIcon, UtensilsIcon } from '../../components/icons.jsx';
 import { TabBar } from '../../components/TabBar.jsx';
 import { useSelectedDate } from '../../hooks/useSelectedDate.js';
 import * as syncQueue from '../../services/syncQueue.js';
 import { ActivityPanel } from '../activity/ActivityPanel.jsx';
-import { Analytics3DPanel } from '../analytics3d/Analytics3DPanel.jsx';
 import { LogFoodPanel } from '../food/LogFoodPanel.jsx';
 import { SleepProvider } from '../sleep/SleepContext.jsx';
 import { SleepPanel } from '../sleep/SleepPanel.jsx';
 import { LogWeightPanel } from '../weight/LogWeightPanel.jsx';
 import { WorkoutPanel } from '../workout/WorkoutPanel.jsx';
+
+// three.js is large, so the 3D Lab loads only when its tab is opened.
+const Analytics3DPanel = lazy(() =>
+  import('../analytics3d/Analytics3DPanel.jsx').then((module) => ({ default: module.Analytics3DPanel })),
+);
+
+function PanelFallback() {
+  return (
+    <div className="mx-auto w-full max-w-3xl space-y-4 px-4 pt-4" aria-busy="true">
+      <div className="h-8 w-32 animate-pulse rounded-lg bg-slate-800/60" />
+      <div className="h-[clamp(340px,54vh,540px)] animate-pulse rounded-3xl bg-slate-800/40" />
+    </div>
+  );
+}
 
 const TABS = [
   { id: 'food', label: 'Food', Icon: UtensilsIcon, Panel: LogFoodPanel, dated: true },
@@ -54,7 +67,9 @@ export function Dashboard() {
         }
       >
         {dated && <DateNavigator selectedDate={selectedDate} onDateChange={setDate} />}
-        <Panel key={activeTab} selectedDate={selectedDate} />
+        <Suspense fallback={<PanelFallback />}>
+          <Panel key={activeTab} selectedDate={selectedDate} />
+        </Suspense>
       </main>
 
       <TabBar tabs={TABS} activeTab={activeTab} onChange={setActiveTab} />

@@ -52,7 +52,7 @@ export async function getFoodLogsByDay(dateString, limit = 200, options) {
 }
 
 /** Multi-day food logs (charts): startDate 00:00 local → endDate 23:59:59.999 local. */
-export async function getFoodLogsRange(startDate, endDate, limit = 500, options) {
+export async function getFoodLogsRange(startDate, endDate, limit = 200, options) {
   const from = getDateRangeForDay(startDate).from;
   const to = getDateRangeForDay(endDate).to;
   const url = `/api/food?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&limit=${limit}`;

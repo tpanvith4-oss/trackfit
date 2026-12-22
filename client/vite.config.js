@@ -48,7 +48,8 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       outDir: 'dist',
-      sourcemap: true,
+      // Source maps are not shipped: they exposed the full source to anyone who opened the site.
+      sourcemap: false,
     },
   };
 });
