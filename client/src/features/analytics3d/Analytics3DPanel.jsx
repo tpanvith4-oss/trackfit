@@ -1,6 +1,13 @@
 import { ChartColumn, ChartPie, Hand, Maximize2, Minimize2, Pause, Play, RefreshCw, RotateCcw, TrendingDown } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { weightApi } from '../../api/weightApi.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useAsyncData } from '../../hooks/useAsyncData.js';
+import { todayKey } from '../../hooks/useSelectedDate.js';
+import { getDailyTargets } from '../food/constants.js';
+import { FoodTrendsCard } from '../food/FoodTrendsCard.jsx';
+import { WeightChartsCard } from '../weight/WeightChartsCard.jsx';
+import { TrainingInsightsCard } from '../workout/TrainingInsightsCard.jsx';
 import { useCountUp } from '../../hooks/useCountUp.js';
 import { getCutProtocol } from '../weight/constants.js';
 import { LAB_COLORS, LabEngine } from './labEngine.js';
@@ -363,6 +370,29 @@ export function Analytics3DPanel() {
           ))}
         </ul>
       </section>
+
+      <LabCharts />
     </div>
+  );
+}
+
+/**
+ * The 2D charts, gathered here so the 3D Lab is the one place for analysis: food trends (moved
+ * off the Food page to keep it quick), weight and training.
+ */
+function LabCharts() {
+  const { user } = useAuth();
+  const targets = useMemo(() => getDailyTargets(user), [user]);
+  const protocol = useMemo(() => getCutProtocol(user), [user]);
+  const today = todayKey();
+  const { data: weights, loading: weightsLoading } = useAsyncData((signal) => weightApi.list({ limit: 200 }, { signal }), []);
+
+  return (
+    <section aria-label="Charts" className="space-y-4">
+      <h2 className="px-1 text-xs font-medium uppercase tracking-wide text-slate-400">Food, weight and training</h2>
+      <FoodTrendsCard selectedDate={today} targets={targets} />
+      <WeightChartsCard entries={weights ?? []} selectedDate={today} protocol={protocol} isLoading={weightsLoading && !weights} />
+      <TrainingInsightsCard />
+    </section>
   );
 }

@@ -12,9 +12,8 @@ import { dateFromKey, getDayLabel, todayKey } from '../../hooks/useSelectedDate.
 import { BlueprintMealBar } from './BlueprintMealBar.jsx';
 import { getDailyTargets } from './constants.js';
 import { DailyHabitPills } from './DailyHabitPills.jsx';
-import { FoodTrendsCard } from './FoodTrendsCard.jsx';
 import { LiveVoiceCoach } from './LiveVoiceCoach.jsx';
-import { MacroCard } from './MacroCard.jsx';
+import { DaySummaryLine } from './DaySummaryLine.jsx';
 import { MealForm } from './MealForm.jsx';
 import { MealHistory } from './MealHistory.jsx';
 import { VoiceMealDrafts, mealTypeLabel, upsertVoiceDraft, withTotals } from './VoiceMealDrafts.jsx';
@@ -230,7 +229,7 @@ export function LogFoodPanel({ selectedDate = todayKey() }) {
 
   return (
     <div className="space-y-4">
-      <MacroCard totals={totals} targets={targets} isLoading={isInitialLoad} date={dateFromKey(selectedDate)} title={getDayLabel(selectedDate)} />
+      <DaySummaryLine totals={totals} targets={targets} isLoading={isInitialLoad} title={getDayLabel(selectedDate)} />
 
       <Card>
         <LiveVoiceCoach onMealDraft={handleCoachDraft} />
@@ -260,8 +259,6 @@ export function LogFoodPanel({ selectedDate = todayKey() }) {
           <BlueprintMealBar templates={templates ?? []} disabled={Boolean(pendingTemplate)} onSelect={handleTemplateTap} />
         </div>
       </Card>
-
-      <FoodTrendsCard selectedDate={selectedDate} entries={entries} targets={targets} />
 
       <Card
         title={selectedDate === todayKey() ? "Today's meals" : `Meals · ${getDayLabel(selectedDate)}`}
