@@ -238,7 +238,6 @@ export function LogFoodPanel({ selectedDate = todayKey() }) {
 
       <Card
         title={selectedDate === todayKey() ? 'Log a meal' : `Log a meal for ${getDayLabel(selectedDate)}`}
-        subtitle="Dictate or enter your food to see Search-verified macros, then tap Record Meal"
       >
         <div className="space-y-4">
           <VoiceMealDrafts

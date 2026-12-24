@@ -1,16 +1,10 @@
-import { AudioWaveIcon, CheckIcon, CloseIcon, SpinnerIcon, TrashIcon } from '../../components/icons.jsx';
+import { useState } from 'react';
+import { AudioWaveIcon, CheckIcon, ChevronDownIcon, CloseIcon, SpinnerIcon, TrashIcon } from '../../components/icons.jsx';
 import { Button } from '../../components/ui/Button.jsx';
 import { formatNumber } from '../../utils/number.js';
 import { MEAL_TYPES } from './constants.js';
 
 export const VOICE_DRAFTS_ANCHOR_ID = 'voice-meal-drafts';
-
-const MEAL_TIME_HINT = {
-  BREAKFAST: 'Morning',
-  LUNCH: 'Afternoon',
-  SNACK: 'In between',
-  DINNER: 'Evening',
-};
 
 const AI_TO_MEAL_TYPE = { breakfast: 'BREAKFAST', lunch: 'LUNCH', dinner: 'DINNER', snack: 'SNACK' };
 
@@ -71,156 +65,140 @@ export function mealTypeLabel(mealType) {
   return MEAL_TYPES.find((type) => type.value === mealType)?.label ?? 'Meal';
 }
 
-function MacroPill({ label, value, tone }) {
+function DraftRow({ draft, busy, recording, expanded, onToggle, onRecord, onRemove, onRemoveItem, onChangeType }) {
+  const foods = draft.items.map((item) => item.name).join(', ') || draft.mealTitle;
   return (
-    <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${tone}`}>
-      {label} {value}g
-    </span>
-  );
-}
-
-function DraftCard({ draft, busy, recording, onRecord, onRemove, onRemoveItem, onChangeType }) {
-  return (
-    <li className="animate-pop-in rounded-2xl border border-slate-700/80 bg-slate-900/70 p-3 shadow-sm">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <p className="truncate text-sm font-semibold text-slate-100">{draft.mealTitle}</p>
-          <p className="mt-0.5 text-xs tabular-nums text-slate-400">
-            <span className="font-semibold text-slate-200">{formatNumber(draft.totalCalories)} kcal</span>
-            {' · '}
-            {draft.items.length} {draft.items.length === 1 ? 'item' : 'items'}
-          </p>
-        </div>
+    <li className="animate-pop-in rounded-xl border border-slate-700/80 bg-slate-900/70">
+      <div className="flex items-center gap-2 p-2.5">
         <button
           type="button"
-          onClick={() => onRemove(draft.id)}
-          disabled={busy}
-          aria-label={`Remove ${draft.mealTitle}`}
-          className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-800 hover:text-rose-300 disabled:opacity-50"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
         >
-          <TrashIcon className="size-4" />
+          <span className="shrink-0 rounded-md bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-200">
+            {mealTypeLabel(draft.mealType)}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm text-slate-100">{foods}</span>
+            <span className="block text-xs tabular-nums text-slate-400">{formatNumber(draft.totalCalories)} kcal</span>
+          </span>
+          <ChevronDownIcon className={`size-4 shrink-0 text-slate-500 transition-transform ${expanded ? 'rotate-180' : ''}`} />
         </button>
-      </div>
-
-      {draft.items.length > 0 && (
-        <ul className="mt-2.5 divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/60" aria-label={`${draft.mealTitle} items`}>
-          {draft.items.map((item, index) => (
-            <li key={`${index}-${item.name}`} className="flex items-center gap-2 px-3 py-2">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm text-slate-100">{item.name}</p>
-                <p className="truncate text-[11px] text-slate-500">
-                  {item.quantity || 'Typical serving'} · P {round1(item.protein)} · C {round1(item.carbs)} · F {round1(item.fat)}
-                </p>
-              </div>
-              <span className="shrink-0 text-sm font-semibold tabular-nums text-slate-200">{formatNumber(item.calories)}</span>
-              {draft.items.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => onRemoveItem(draft.id, index)}
-                  disabled={busy}
-                  aria-label={`Remove ${item.name}`}
-                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-800 hover:text-rose-300 disabled:opacity-50"
-                >
-                  <CloseIcon className="size-3.5" />
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        <MacroPill label="P" value={draft.totalProtein} tone="bg-emerald-500/15 text-emerald-300" />
-        <MacroPill label="C" value={draft.totalCarbs} tone="bg-sky-500/15 text-sky-300" />
-        <MacroPill label="F" value={draft.totalFat} tone="bg-amber-500/15 text-amber-300" />
-      </div>
-
-      <div className="mt-3 flex items-center gap-2">
-        <label className="sr-only" htmlFor={`${draft.id}-type`}>
-          Meal time
-        </label>
-        <select
-          id={`${draft.id}-type`}
-          value={draft.mealType}
-          disabled={busy}
-          onChange={(event) => onChangeType(draft.id, event.target.value)}
-          className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950/70 px-3 py-2 text-sm text-slate-100 focus:border-brand-500 focus:outline-none disabled:opacity-50"
-        >
-          {MEAL_TYPES.map(({ value, label }) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-        <Button type="button" onClick={() => onRecord(draft)} disabled={busy} className="shrink-0 px-4 py-2">
-          {recording ? <SpinnerIcon className="size-4" /> : <CheckIcon className="size-4" />}
+        <Button type="button" onClick={() => onRecord(draft)} disabled={busy} className="shrink-0 px-3 py-2 text-xs">
+          {recording ? <SpinnerIcon className="size-3.5" /> : <CheckIcon className="size-3.5" />}
           Record
         </Button>
       </div>
+
+      {expanded && (
+        <div className="animate-fade-in space-y-2 border-t border-slate-800 px-2.5 pb-2.5 pt-2">
+          <ul className="space-y-1" aria-label={`${draft.mealTitle} items`}>
+            {draft.items.map((item, index) => (
+              <li key={`${index}-${item.name}`} className="flex items-center gap-2 text-sm">
+                <span className="min-w-0 flex-1 truncate text-slate-200">
+                  {item.name}
+                  {item.quantity ? <span className="text-slate-500"> · {item.quantity}</span> : null}
+                </span>
+                <span className="shrink-0 tabular-nums text-slate-300">{formatNumber(item.calories)}</span>
+                {draft.items.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveItem(draft.id, index)}
+                    disabled={busy}
+                    aria-label={`Remove ${item.name}`}
+                    className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-800 hover:text-rose-300 disabled:opacity-50"
+                  >
+                    <CloseIcon className="size-3.5" />
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs tabular-nums text-slate-500">
+            Protein {draft.totalProtein}g · Carbs {draft.totalCarbs}g · Fat {draft.totalFat}g
+          </p>
+          <div className="flex items-center gap-2">
+            <label className="sr-only" htmlFor={`${draft.id}-type`}>
+              Meal time
+            </label>
+            <select
+              id={`${draft.id}-type`}
+              value={draft.mealType}
+              disabled={busy}
+              onChange={(event) => onChangeType(draft.id, event.target.value)}
+              className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950/70 px-2.5 py-1.5 text-base text-slate-100 focus:border-brand-500 focus:outline-none disabled:opacity-50 sm:text-sm"
+            >
+              {MEAL_TYPES.map(({ value, label }) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => onRemove(draft.id)}
+              disabled={busy}
+              aria-label={`Remove ${draft.mealTitle}`}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-slate-400 transition hover:bg-slate-800 hover:text-rose-300 disabled:opacity-50"
+            >
+              <TrashIcon className="size-3.5" />
+              Remove
+            </button>
+          </div>
+        </div>
+      )}
     </li>
   );
 }
 
 /**
- * Foods the user told the Live Voice Coach about, grouped by meal time, ready to record.
- * The coach card only shows the conversation; the meals live here.
+ * Foods the user told the Live Voice Coach about: one short row per meal (meal time, foods,
+ * calories, Record). Item details, macros and editing open on tap.
  */
 export function VoiceMealDrafts({ drafts, recordingId = null, error = null, onRecord, onRecordAll, onRemove, onRemoveItem, onChangeType }) {
+  const [expandedId, setExpandedId] = useState(null);
   if (!drafts || drafts.length === 0) return null;
   const busy = Boolean(recordingId);
-  const totalCalories = drafts.reduce((sum, draft) => sum + (Number(draft.totalCalories) || 0), 0);
-  const groups = MEAL_TYPES.map((type) => ({ ...type, drafts: drafts.filter((draft) => draft.mealType === type.value) })).filter(
-    (group) => group.drafts.length > 0,
-  );
+  const order = MEAL_TYPES.map((type) => type.value);
+  const sorted = [...drafts].sort((a, b) => order.indexOf(a.mealType) - order.indexOf(b.mealType));
 
   return (
-    <section
-      id={VOICE_DRAFTS_ANCHOR_ID}
-      aria-label="Meals from your voice coach"
-      className="scroll-mt-24 space-y-3 rounded-2xl border border-brand-500/30 bg-brand-500/5 p-3"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-brand-500/20 text-brand-300">
-            <AudioWaveIcon className="size-4" />
-          </span>
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-slate-100">From your voice coach</p>
-            <p className="text-xs tabular-nums text-slate-400">
-              {drafts.length} {drafts.length === 1 ? 'meal' : 'meals'} · {formatNumber(totalCalories)} kcal to record
-            </p>
-          </div>
-        </div>
+    <section id={VOICE_DRAFTS_ANCHOR_ID} aria-label="Meals from your voice coach" className="scroll-mt-24 space-y-2">
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-slate-400">
+          <AudioWaveIcon className="size-3.5 text-brand-400" />
+          From voice coach
+        </p>
         {drafts.length > 1 && (
-          <Button type="button" variant="secondary" onClick={onRecordAll} disabled={busy} className="shrink-0 px-3 py-2 text-xs">
+          <button
+            type="button"
+            onClick={onRecordAll}
+            disabled={busy}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-brand-300 transition hover:text-brand-400 disabled:opacity-50"
+          >
             {recordingId === 'all' ? <SpinnerIcon className="size-3.5" /> : <CheckIcon className="size-3.5" />}
             Record all
-          </Button>
+          </button>
         )}
       </div>
 
-      {groups.map((group) => (
-        <div key={group.value} className="space-y-2">
-          <p className="flex items-center gap-2 px-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-            {group.label}
-            <span className="font-normal normal-case tracking-normal text-slate-500">{MEAL_TIME_HINT[group.value]}</span>
-          </p>
-          <ul className="space-y-2">
-            {group.drafts.map((draft) => (
-              <DraftCard
-                key={draft.id}
-                draft={draft}
-                busy={busy}
-                recording={recordingId === draft.id || recordingId === 'all'}
-                onRecord={onRecord}
-                onRemove={onRemove}
-                onRemoveItem={onRemoveItem}
-                onChangeType={onChangeType}
-              />
-            ))}
-          </ul>
-        </div>
-      ))}
+      <ul className="space-y-2">
+        {sorted.map((draft) => (
+          <DraftRow
+            key={draft.id}
+            draft={draft}
+            busy={busy}
+            recording={recordingId === draft.id || recordingId === 'all'}
+            expanded={expandedId === draft.id}
+            onToggle={() => setExpandedId((current) => (current === draft.id ? null : draft.id))}
+            onRecord={onRecord}
+            onRemove={onRemove}
+            onRemoveItem={onRemoveItem}
+            onChangeType={onChangeType}
+          />
+        ))}
+      </ul>
 
       {error && (
         <p role="alert" className="rounded-xl border border-rose-900/60 bg-rose-950/40 px-3 py-2 text-sm text-rose-200">
