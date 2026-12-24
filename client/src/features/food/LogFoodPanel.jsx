@@ -17,8 +17,7 @@ import { LiveVoiceCoach } from './LiveVoiceCoach.jsx';
 import { MacroCard } from './MacroCard.jsx';
 import { MealForm } from './MealForm.jsx';
 import { MealHistory } from './MealHistory.jsx';
-
-const AI_MEAL_TYPE_MAP = { breakfast: 'BREAKFAST', lunch: 'LUNCH', dinner: 'DINNER', snack: 'SNACK' };
+import { VoiceMealDrafts, mealTypeLabel, upsertVoiceDraft, withTotals } from './VoiceMealDrafts.jsx';
 
 const createOptimisticId = () => `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -57,8 +56,10 @@ export function LogFoodPanel({ selectedDate = todayKey() }) {
   const [deletingIds, setDeletingIds] = useState(() => new Set());
   const [deleteError, setDeleteError] = useState(null);
   const [pendingTemplate, setPendingTemplate] = useState(null);
-  const [liveMealDraft, setLiveMealDraft] = useState(null);
-  const [isRecordingDraft, setIsRecordingDraft] = useState(false);
+  // Meals the voice coach heard, waiting in Log a meal until recorded.
+  const [voiceDrafts, setVoiceDrafts] = useState([]);
+  const [recordingDraftId, setRecordingDraftId] = useState(null);
+  const [voiceDraftError, setVoiceDraftError] = useState(null);
   const entries = useMemo(() => data?.data ?? [], [data]);
 
   const totals = useMemo(
@@ -85,7 +86,6 @@ export function LogFoodPanel({ selectedDate = todayKey() }) {
           return toDayPayload([created, ...rest]);
         });
         setPendingTemplate(null);
-        setLiveMealDraft(null);
       } catch (err) {
         setData((prev) => toDayPayload((prev?.data ?? []).filter((entry) => entry.id !== optimisticId)));
         throw err;
@@ -94,25 +94,74 @@ export function LogFoodPanel({ selectedDate = todayKey() }) {
     [setData, selectedDate],
   );
 
-  const handleRecordLiveDraft = useCallback(
-    async (draft) => {
-      setIsRecordingDraft(true);
-      try {
-        await handleCreate({
-          name: (draft.mealTitle || 'Voice Logged Meal').slice(0, 120),
-          mealType: AI_MEAL_TYPE_MAP[draft.suggestedMealType] ?? 'LUNCH',
-          calories: Math.max(0, Math.round(Number(draft.totalCalories) || 0)),
-          proteinG: Number(draft.totalProtein) || 0,
-          carbsG: Number(draft.totalCarbs) || 0,
-          fatG: Number(draft.totalFat) || 0,
-          forceOverride: true,
-        });
-      } finally {
-        setIsRecordingDraft(false);
-      }
-    },
+  const handleCoachDraft = useCallback((coachDraft) => {
+    setVoiceDraftError(null);
+    setVoiceDrafts((prev) => upsertVoiceDraft(prev, coachDraft));
+  }, []);
+
+  const saveVoiceDraft = useCallback(
+    (draft) =>
+      handleCreate({
+        name: (draft.mealTitle || 'Voice logged meal').slice(0, 120),
+        mealType: draft.mealType,
+        calories: Math.max(0, Math.round(Number(draft.totalCalories) || 0)),
+        proteinG: Number(draft.totalProtein) || 0,
+        carbsG: Number(draft.totalCarbs) || 0,
+        fatG: Number(draft.totalFat) || 0,
+        forceOverride: true,
+      }),
     [handleCreate],
   );
+
+  const handleRecordVoiceDraft = useCallback(
+    async (draft) => {
+      setRecordingDraftId(draft.id);
+      setVoiceDraftError(null);
+      try {
+        await saveVoiceDraft(draft);
+        setVoiceDrafts((prev) => prev.filter((item) => item.id !== draft.id));
+      } catch (err) {
+        setVoiceDraftError(err);
+      } finally {
+        setRecordingDraftId(null);
+      }
+    },
+    [saveVoiceDraft],
+  );
+
+  const handleRecordAllVoiceDrafts = useCallback(async () => {
+    setRecordingDraftId('all');
+    setVoiceDraftError(null);
+    try {
+      for (const draft of voiceDrafts) {
+        try {
+          await saveVoiceDraft(draft);
+          setVoiceDrafts((prev) => prev.filter((item) => item.id !== draft.id));
+        } catch (err) {
+          setVoiceDraftError(new Error(`Could not record ${mealTypeLabel(draft.mealType).toLowerCase()}: ${err.message ?? err}`));
+          break;
+        }
+      }
+    } finally {
+      setRecordingDraftId(null);
+    }
+  }, [saveVoiceDraft, voiceDrafts]);
+
+  const handleRemoveVoiceDraft = useCallback((id) => {
+    setVoiceDrafts((prev) => prev.filter((draft) => draft.id !== id));
+  }, []);
+
+  const handleRemoveVoiceItem = useCallback((id, index) => {
+    setVoiceDrafts((prev) =>
+      prev.map((draft) =>
+        draft.id === id ? withTotals({ ...draft, items: draft.items.filter((_, itemIndex) => itemIndex !== index) }) : draft,
+      ),
+    );
+  }, []);
+
+  const handleChangeVoiceType = useCallback((id, mealType) => {
+    setVoiceDrafts((prev) => prev.map((draft) => (draft.id === id ? { ...draft, mealType } : draft)));
+  }, []);
 
   const handleTemplateTap = useCallback(
     async (template) => {
@@ -184,18 +233,26 @@ export function LogFoodPanel({ selectedDate = todayKey() }) {
       <MacroCard totals={totals} targets={targets} isLoading={isInitialLoad} date={dateFromKey(selectedDate)} title={getDayLabel(selectedDate)} />
 
       <Card>
-        <LiveVoiceCoach
-          onMealDraft={setLiveMealDraft}
-          onRecordDraft={handleRecordLiveDraft}
-          isRecordingMeal={isRecordingDraft}
-        />
+        <LiveVoiceCoach onMealDraft={handleCoachDraft} />
       </Card>
 
       <Card
         title={selectedDate === todayKey() ? 'Log a meal' : `Log a meal for ${getDayLabel(selectedDate)}`}
         subtitle="Dictate or enter your food to see Search-verified macros, then tap Record Meal"
       >
-        <MealForm onSubmit={handleCreate} externalEstimate={liveMealDraft} />
+        <div className="space-y-4">
+          <VoiceMealDrafts
+            drafts={voiceDrafts}
+            recordingId={recordingDraftId}
+            error={voiceDraftError}
+            onRecord={handleRecordVoiceDraft}
+            onRecordAll={handleRecordAllVoiceDrafts}
+            onRemove={handleRemoveVoiceDraft}
+            onRemoveItem={handleRemoveVoiceItem}
+            onChangeType={handleChangeVoiceType}
+          />
+          <MealForm onSubmit={handleCreate} />
+        </div>
       </Card>
 
       <Card title="Protocol habits" subtitle="Water, creatine, soya rinse, vacuums">
