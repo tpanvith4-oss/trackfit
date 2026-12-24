@@ -1,6 +1,7 @@
 const variants = {
   primary: 'bg-brand-500 text-slate-950 hover:bg-brand-400 active:bg-brand-600 font-semibold',
   ghost: 'bg-transparent text-slate-300 hover:bg-slate-800 active:bg-slate-700',
+  secondary: 'border border-slate-700 bg-slate-900/80 text-slate-200 hover:border-slate-500 hover:bg-slate-800 active:bg-slate-700',
 };
 
 export function Button({ variant = 'primary', className = '', type = 'button', ...props }) {

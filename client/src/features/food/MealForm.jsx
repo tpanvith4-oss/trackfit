@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { foodApi } from '../../api/foodApi.js';
-import { SpinnerIcon } from '../../components/icons.jsx';
+import { ChevronDownIcon, SpinnerIcon } from '../../components/icons.jsx';
 import { Button } from '../../components/ui/Button.jsx';
 import { Field, Input, Select } from '../../components/ui/Field.jsx';
 import { ErrorMessage } from '../../components/ui/StatusMessage.jsx';
@@ -76,6 +76,8 @@ export function MealForm({ onSubmit, externalEstimate = null }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState(null);
   const [aiResetKey, setAiResetKey] = useState(0);
+  // The manual form and quick picks stay folded away until asked for, to keep Log a meal short.
+  const [showManual, setShowManual] = useState(false);
   const lastExternalRef = useRef(null);
   const submittingRef = useRef(false);
   const { data: frequentMeals, reload: reloadRecommendations } = useAsyncData(
@@ -202,88 +204,104 @@ export function MealForm({ onSubmit, externalEstimate = null }) {
         externalEstimate={externalEstimate}
         disabled={isSubmitting}
       />
-      <PresetChips presets={presets} activePresetId={activePresetId} disabled={isSubmitting} onSelect={applyPreset} />
+      <button
+        type="button"
+        aria-expanded={showManual}
+        onClick={() => setShowManual((open) => !open)}
+        className="flex w-full items-center justify-between rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2.5 text-sm text-slate-300 transition hover:border-slate-600"
+      >
+        <span>Quick picks or enter manually</span>
+        <ChevronDownIcon className={`size-4 text-slate-500 transition-transform ${showManual ? 'rotate-180' : ''}`} />
+      </button>
 
-      <form onSubmit={handleSubmit} className="space-y-3">
-        <fieldset disabled={isSubmitting} className="space-y-3">
-          <Field label="Food" htmlFor={`${id}-name`}>
-            <Input
-              id={`${id}-name`}
-              value={form.name}
-              onChange={update('name')}
-              placeholder="e.g. Paneer wrap, rough estimate"
-              maxLength={120}
-              autoComplete="off"
-              enterKeyHint="next"
-              required
-            />
-          </Field>
+      {!showManual && <ErrorMessage error={error} />}
 
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Meal" htmlFor={`${id}-meal`}>
-              <Select id={`${id}-meal`} value={form.mealType} onChange={update('mealType')}>
-                {MEAL_TYPES.map(({ value, label }) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="Calories" htmlFor={`${id}-calories`}>
-              <Input
-                id={`${id}-calories`}
-                type="number"
-                inputMode="numeric"
-                min="0"
-                max="10000"
-                step="1"
-                value={form.calories}
-                onChange={update('calories')}
-                placeholder="kcal"
-                required
-              />
-            </Field>
-          </div>
+      {showManual && (
+        <div className="animate-fade-in space-y-4">
+          <PresetChips presets={presets} activePresetId={activePresetId} disabled={isSubmitting} onSelect={applyPreset} />
 
-          <div className="grid grid-cols-3 gap-3">
-            {MACRO_FIELDS.map(({ field, label }) => (
-              <Field key={field} label={`${label} (g)`} htmlFor={`${id}-${field}`}>
+          <form onSubmit={handleSubmit} className="space-y-3">
+            <fieldset disabled={isSubmitting} className="space-y-3">
+              <Field label="Food" htmlFor={`${id}-name`}>
                 <Input
-                  id={`${id}-${field}`}
-                  type="number"
-                  inputMode="decimal"
-                  min="0"
-                  max="1000"
-                  step="0.1"
-                  value={form[field]}
-                  onChange={update(field)}
-                  placeholder="0"
+                  id={`${id}-name`}
+                  value={form.name}
+                  onChange={update('name')}
+                  placeholder="e.g. Paneer wrap, rough estimate"
+                  maxLength={120}
+                  autoComplete="off"
+                  enterKeyHint="next"
+                  required
                 />
               </Field>
-            ))}
-          </div>
-        </fieldset>
 
-        {atwater.needsFix && (form.calories || form.proteinG || form.carbsG || form.fatG) && (
-          <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 px-3 py-2.5 text-xs text-amber-100">
-            <p>
-              {atwater.highCarbLowCarbs
-                ? `High-carb dish looks under-carbed. Atwater estimate: ${atwater.atwaterCalories} kcal.`
-                : `Macros diverge from Atwater by ${Math.round(atwater.discrepancyPct)}%. Suggested: ${atwater.atwaterCalories} kcal.`}
-            </p>
-            <button type="button" onClick={fixMacros} className="mt-2 font-semibold text-amber-300 underline-offset-2 hover:underline">
-              Fix macros / recalculate
-            </button>
-          </div>
-        )}
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Meal" htmlFor={`${id}-meal`}>
+                  <Select id={`${id}-meal`} value={form.mealType} onChange={update('mealType')}>
+                    {MEAL_TYPES.map(({ value, label }) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Calories" htmlFor={`${id}-calories`}>
+                  <Input
+                    id={`${id}-calories`}
+                    type="number"
+                    inputMode="numeric"
+                    min="0"
+                    max="10000"
+                    step="1"
+                    value={form.calories}
+                    onChange={update('calories')}
+                    placeholder="kcal"
+                    required
+                  />
+                </Field>
+              </div>
 
-        <ErrorMessage error={error} />
+              <div className="grid grid-cols-3 gap-3">
+                {MACRO_FIELDS.map(({ field, label }) => (
+                  <Field key={field} label={`${label} (g)`} htmlFor={`${id}-${field}`}>
+                    <Input
+                      id={`${id}-${field}`}
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      max="1000"
+                      step="0.1"
+                      value={form[field]}
+                      onChange={update(field)}
+                      placeholder="0"
+                    />
+                  </Field>
+                ))}
+              </div>
+            </fieldset>
 
-        <Button type="submit" className="w-full" disabled={isSubmitting}>
-          {isSubmitting && <SpinnerIcon className="size-4" />}
-          {isSubmitting ? 'Saving…' : 'Log meal'}
-        </Button>
-      </form>
+            {atwater.needsFix && (form.calories || form.proteinG || form.carbsG || form.fatG) && (
+              <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 px-3 py-2.5 text-xs text-amber-100">
+                <p>
+                  {atwater.highCarbLowCarbs
+                    ? `High-carb dish looks under-carbed. Atwater estimate: ${atwater.atwaterCalories} kcal.`
+                    : `Macros diverge from Atwater by ${Math.round(atwater.discrepancyPct)}%. Suggested: ${atwater.atwaterCalories} kcal.`}
+                </p>
+                <button type="button" onClick={fixMacros} className="mt-2 font-semibold text-amber-300 underline-offset-2 hover:underline">
+                  Fix macros / recalculate
+                </button>
+              </div>
+            )}
+
+            <ErrorMessage error={error} />
+
+            <Button type="submit" className="w-full" disabled={isSubmitting}>
+              {isSubmitting && <SpinnerIcon className="size-4" />}
+              {isSubmitting ? 'Saving…' : 'Log meal'}
+            </Button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

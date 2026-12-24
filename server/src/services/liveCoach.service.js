@@ -321,7 +321,7 @@ Current daily context:
 
 Your job:
 1. Have natural, concise, energetic spoken conversations about what the user ate today, their macros, and their fitness progress.
-2. Whenever the user tells you any food or meal they ate or plan to log, call the \`stage_meal_draft\` tool with accurate calories, protein, carbs, and fat for each item so the macros appear in the TrackFit UI. Tell them the totals aloud and let them know it is ready on screen to tap "Record Meal" to save.
+2. Whenever the user tells you any food or meal they ate or plan to log, call the \`stage_meal_draft\` tool with accurate calories, protein, carbs, and fat for each item, and the meal time (morning food is breakfast). It appears in the "Log a meal" section, grouped by meal time. Use one call per meal time. If they add to or correct a meal you already staged, call it again with the full updated list for that meal time; it replaces the earlier one. Tell them the totals aloud and that it is ready in Log a meal to record.
 3. Whenever the user asks about today's intake, remaining calories/protein, or progress, call \`get_daily_summary\` for fresh live numbers.
 4. Keep spoken answers crisp (2-3 short sentences) unless asked for deeper advice. Reply in English unless the user asks otherwise.`;
 
@@ -386,7 +386,7 @@ Your job:
                       totalProtein: draft.totalProtein,
                       totalCarbs: draft.totalCarbs,
                       totalFat: draft.totalFat,
-                      note: 'Macros are now visible in the UI. Waiting for the user to click Record Meal.',
+                      note: 'Shown in the Log a meal section under its meal time. Waiting for the user to tap Record.',
                     },
                   });
                 } else if (call.name === 'get_daily_summary') {

@@ -71,12 +71,18 @@ function sumEntries(entries) {
  * and a donut of the selected day's calories by meal. The selected day uses the live list, so a
  * meal shows up here the moment it's logged.
  */
+/** `entries` (the selected day's meals) is optional: without it the day comes from the fetched range. */
 export function FoodTrendsCard({ selectedDate, entries, targets }) {
   const [tab, setTab] = useState('calories');
   const startKey = shiftDayKey(selectedDate, -(DAYS - 1));
   const { data, loading } = useAsyncData(
     (signal) => foodApi.getFoodLogsRange(startKey, selectedDate, 200, { signal }),
     [startKey, selectedDate],
+  );
+
+  const dayEntries = useMemo(
+    () => entries ?? (data?.data ?? []).filter((entry) => dayKey(entry.loggedAt) === selectedDate),
+    [data, entries, selectedDate],
   );
 
   const days = useMemo(() => {
@@ -86,7 +92,7 @@ export function FoodTrendsCard({ selectedDate, entries, targets }) {
       if (key === selectedDate) continue;
       byDay.set(key, [...(byDay.get(key) ?? []), entry]);
     }
-    byDay.set(selectedDate, entries);
+    byDay.set(selectedDate, dayEntries);
     return Array.from({ length: DAYS }, (_, index) => {
       const key = shiftDayKey(startKey, index);
       const totals = sumEntries(byDay.get(key) ?? []);
@@ -100,7 +106,7 @@ export function FoodTrendsCard({ selectedDate, entries, targets }) {
         proteinG: Math.round(totals.proteinG * 10) / 10,
       };
     });
-  }, [data, entries, selectedDate, startKey]);
+  }, [data, dayEntries, selectedDate, startKey]);
 
   const logged = days.filter((day) => day.calories > 0);
   const avgCalories = logged.length ? logged.reduce((s, d) => s + d.calories, 0) / logged.length : null;
@@ -113,9 +119,9 @@ export function FoodTrendsCard({ selectedDate, entries, targets }) {
         key: value,
         label,
         color: MEAL_COLORS[value],
-        value: entries.filter((entry) => entry.mealType === value).reduce((s, e) => s + (Number(e.calories) || 0), 0),
+        value: dayEntries.filter((entry) => entry.mealType === value).reduce((s, e) => s + (Number(e.calories) || 0), 0),
       })),
-    [entries],
+    [dayEntries],
   );
   const dayTotal = mealSegments.reduce((s, m) => s + m.value, 0);
   const yMax = Math.max(targets.calories * 1.2, ...days.map((d) => d.calories)) || 100;

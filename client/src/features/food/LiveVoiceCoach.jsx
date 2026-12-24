@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAuthToken } from '../../api/authSession.js';
 import { getLiveWsUrl } from '../../api/foodApi.js';
-import { AudioWaveIcon, CheckIcon, MicIcon, MicOffIcon, SpinnerIcon, SquareStopIcon } from '../../components/icons.jsx';
+import { AudioWaveIcon, CheckIcon, MicIcon, MicOffIcon, SpinnerIcon, SquareStopIcon, UserIcon } from '../../components/icons.jsx';
 import { Button } from '../../components/ui/Button.jsx';
 import { Input } from '../../components/ui/Field.jsx';
 import { ErrorMessage } from '../../components/ui/StatusMessage.jsx';
-import { formatNumber } from '../../utils/number.js';
+import { VOICE_DRAFTS_ANCHOR_ID, mealTypeLabel, toVoiceDraft } from './VoiceMealDrafts.jsx';
 import {
   createDownsampler,
   getAudioContextCtor,
@@ -54,18 +54,25 @@ function pcm16Base64ToFloat32(base64) {
  * Streams 16 kHz PCM mic audio to the server WebSocket and plays back 24 kHz PCM responses gaplessly.
  * One AudioContext (created inside the Start tap) handles both directions: iOS Safari and the
  * iPhone app web view are unreliable with two contexts or a fixed 24 kHz context while the mic is open.
- * When the coach stages a meal via tool calling, `onMealDraft` displays the calculated macros
- * in the UI so the user can inspect and click "Record Meal" to save.
+ * This card shows only the conversation. When the coach stages a meal via tool calling,
+ * `onMealDraft` hands it to Log a meal, which lists the foods by meal time for recording, and the
+ * chat gets a one-line note pointing there.
  */
-export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = false }) {
+const EXAMPLE_PROMPTS = [
+  'For breakfast I had 2 rotis and a vegetable curry',
+  'How much protein do I have left today?',
+  'Lunch was 150 g rice, dal and curd',
+];
+
+export function LiveVoiceCoach({ onMealDraft }) {
   const [status, setStatus] = useState('idle'); // 'idle' | 'connecting' | 'live'
   const [muted, setMuted] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [error, setError] = useState(null);
   const [messages, setMessages] = useState([]);
   const [textInput, setTextInput] = useState('');
-  const [stagedDraft, setStagedDraft] = useState(null);
-  const [savedNotice, setSavedNotice] = useState(null);
+  const [coachSpeaking, setCoachSpeaking] = useState(false);
+  const chatRef = useRef(null);
 
   const wsRef = useRef(null);
   const audioCtxRef = useRef(null);
@@ -86,6 +93,7 @@ export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = f
       }
     }
     activeSourcesRef.current.clear();
+    setCoachSpeaking(false);
     if (audioCtxRef.current) {
       nextStartTimeRef.current = audioCtxRef.current.currentTime;
     }
@@ -112,8 +120,10 @@ export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = f
     nextStartTimeRef.current = startAt + audioBuffer.duration;
 
     activeSourcesRef.current.add(source);
+    setCoachSpeaking(true);
     source.onended = () => {
       activeSourcesRef.current.delete(source);
+      if (activeSourcesRef.current.size === 0) setCoachSpeaking(false);
     };
     source.start(startAt);
   }, []);
@@ -162,9 +172,22 @@ export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = f
       if (last && last.role === role && !last.finalized) {
         return [...prev.slice(0, -1), { ...last, text: `${last.text}${clean}` }];
       }
-      return [...prev.slice(-14), { id: `${Date.now()}-${Math.random()}`, role, text: clean, finalized: false }];
+      return [...prev.slice(-39), { id: `${Date.now()}-${Math.random()}`, role, text: clean, finalized: false }];
     });
   }, []);
+
+  const appendSystem = useCallback((text, extra = {}) => {
+    setMessages((prev) => [
+      ...prev.map((m) => (m.finalized ? m : { ...m, finalized: true })),
+      { id: `${Date.now()}-${Math.random()}`, role: 'system', text, finalized: true, ...extra },
+    ]);
+  }, []);
+
+  // Keep the newest line in view inside the chat box (never scrolls the page itself).
+  useEffect(() => {
+    const el = chatRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages, coachSpeaking]);
 
   const finalizeTurns = useCallback(() => {
     setMessages((prev) => prev.map((m) => (m.finalized ? m : { ...m, finalized: true })));
@@ -173,7 +196,7 @@ export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = f
   const startSession = useCallback(async () => {
     if (status !== 'idle') return;
     setError(null);
-    setSavedNotice(null);
+    setMessages([]);
     setStatus('connecting');
 
     // The audio context must be created inside the tap itself: iOS Safari and the iPhone app keep
@@ -313,11 +336,12 @@ export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = f
           stopOutputPlayback();
           finalizeTurns();
         } else if (msg.type === 'meal_draft' && msg.draft) {
-          setStagedDraft(msg.draft);
-          setSavedNotice(null);
+          const preview = toVoiceDraft(msg.draft);
+          const foods = preview.items.map((item) => item.name).join(', ') || preview.mealTitle;
+          appendSystem(`${mealTypeLabel(preview.mealType)} added to Log a meal: ${foods}`, { meal: true });
           onMealDraftRef.current?.(msg.draft);
         } else if (msg.type === 'notice' && msg.message) {
-          setSavedNotice(msg.message);
+          appendSystem(msg.message);
         } else if (msg.type === 'error') {
           fail(msg.message || 'Voice session error.');
         } else if (msg.type === 'closed') {
@@ -344,52 +368,80 @@ export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = f
     } catch (err) {
       fail(err instanceof Error ? err.message : 'Microphone permission or Live session failed.');
     }
-  }, [appendTranscript, disconnect, finalizeTurns, scheduleOutputAudio, status, stopOutputPlayback]);
+  }, [appendSystem, appendTranscript, disconnect, finalizeTurns, scheduleOutputAudio, status, stopOutputPlayback]);
 
   const toggleMute = () => {
     mutedRef.current = !mutedRef.current;
     setMuted(mutedRef.current);
   };
 
-  const handleSendText = (event) => {
-    event.preventDefault();
-    const clean = textInput.trim();
-    if (!clean || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+  const sendText = (text) => {
+    const clean = text.trim();
+    if (!clean || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return false;
     wsRef.current.send(JSON.stringify({ type: 'text', text: clean }));
-    setMessages((prev) => [...prev.slice(-14), { id: `${Date.now()}`, role: 'user', text: clean, finalized: true }]);
-    setTextInput('');
+    setMessages((prev) => [
+      ...prev.slice(-39).map((m) => (m.finalized ? m : { ...m, finalized: true })),
+      { id: `${Date.now()}`, role: 'user', text: clean, finalized: true },
+    ]);
+    return true;
   };
 
-  const handleRecordStaged = async () => {
-    if (!stagedDraft || !onRecordDraft || isRecordingMeal) return;
-    try {
-      await onRecordDraft(stagedDraft);
-      setSavedNotice(`Recorded "${stagedDraft.mealTitle}" (${formatNumber(stagedDraft.totalCalories)} kcal)`);
-      setStagedDraft(null);
-    } catch (err) {
-      setError(err);
-    }
+  const handleSendText = (event) => {
+    event.preventDefault();
+    if (sendText(textInput)) setTextInput('');
+  };
+
+  const handleEnd = () => disconnect();
+
+  const showMealDrafts = () => {
+    document.getElementById(VOICE_DRAFTS_ANCHOR_ID)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const isLive = status === 'live';
   const isConnecting = status === 'connecting';
+  const showChat = isLive || isConnecting || messages.length > 0;
+  const statusLabel = isConnecting
+    ? 'Connecting'
+    : isLive
+      ? muted
+        ? 'Mic muted'
+        : coachSpeaking
+          ? 'Coach speaking'
+          : 'Listening'
+      : null;
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <AudioWaveIcon className="size-4 shrink-0 text-brand-400" />
-            <span className="text-sm font-semibold text-slate-100">Live Voice Nutrition Coach</span>
-            {isLive && (
-              <span className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-300">
-                Connected
-              </span>
-            )}
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <span
+            className={`mt-0.5 inline-flex size-9 shrink-0 items-center justify-center rounded-full ${
+              isLive ? 'bg-brand-500/20 text-brand-300' : 'bg-slate-800 text-slate-300'
+            }`}
+          >
+            <AudioWaveIcon className={`size-4 ${isLive && coachSpeaking ? 'animate-pulse' : ''}`} />
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-semibold text-slate-100">Live Voice Nutrition Coach</span>
+              {statusLabel && (
+                <span
+                  role="status"
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                    isLive && !muted
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border-slate-700 bg-slate-800/80 text-slate-300'
+                  }`}
+                >
+                  <span className={`size-1.5 rounded-full ${isLive && !muted ? 'animate-pulse bg-emerald-400' : 'bg-slate-500'}`} />
+                  {statusLabel}
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Talk about what you ate. The meals you mention appear in Log a meal below.
+            </p>
           </div>
-          <p className="mt-0.5 text-xs text-slate-400">
-            Talk naturally about what you ate. Macros appear in the UI for you to review and record.
-          </p>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -411,13 +463,13 @@ export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = f
           {status === 'idle' ? (
             <Button type="button" onClick={startSession} className="px-3.5 py-2 text-xs">
               <MicIcon className="size-3.5" />
-              Start Live
+              {messages.length > 0 ? 'Start again' : 'Start Live'}
             </Button>
           ) : (
             <Button
               type="button"
               variant="secondary"
-              onClick={disconnect}
+              onClick={handleEnd}
               disabled={isConnecting}
               className="border-rose-500/40 bg-rose-500/15 px-3 py-2 text-xs text-rose-200 hover:bg-rose-500/25"
             >
@@ -428,88 +480,128 @@ export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = f
         </div>
       </div>
 
-      {isLive && (
-        <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/75 p-3">
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
-              {muted ? 'Mic muted' : 'Mic input'}
-            </span>
-            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
-              <div
-                className="h-full rounded-full bg-brand-400 transition-[width] duration-75"
-                style={{ width: `${Math.round(micLevel * 100)}%` }}
-              />
-            </div>
-          </div>
+      {showChat && (
+        <div className="animate-fade-in overflow-hidden rounded-2xl border border-slate-800 bg-slate-950/70">
+          <div
+            ref={chatRef}
+            className="h-72 space-y-3 overflow-y-auto overscroll-contain px-3 py-3"
+            aria-live="polite"
+            aria-label="Conversation with the voice coach"
+          >
+            {messages.length === 0 && (
+              <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
+                <p className="text-sm text-slate-300">
+                  {isConnecting ? 'Connecting to your coach…' : 'Listening. Tell me what you ate, or try one of these:'}
+                </p>
+                {isLive && (
+                  <div className="flex flex-col gap-2">
+                    {EXAMPLE_PROMPTS.map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        onClick={() => sendText(prompt)}
+                        className="rounded-full border border-slate-700 bg-slate-900/80 px-3 py-1.5 text-xs text-slate-200 transition hover:border-brand-500/60 hover:text-brand-300"
+                      >
+                        “{prompt}”
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
-          {messages.length > 0 ? (
-            <div className="max-h-40 space-y-1.5 overflow-y-auto pr-1 text-xs">
-              {messages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`rounded-lg px-2.5 py-1.5 leading-relaxed ${
-                    m.role === 'user'
-                      ? 'ml-6 bg-slate-800/80 text-slate-100'
-                      : 'mr-6 border border-brand-500/20 bg-brand-500/10 text-slate-200'
-                  }`}
-                >
-                  <span className="mr-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                    {m.role === 'user' ? 'You' : 'Coach'}
-                  </span>
-                  {m.text}
+            {messages.map((m) => {
+              if (m.role === 'system') {
+                return (
+                  <div key={m.id} className="flex justify-center">
+                    {m.meal ? (
+                      <button
+                        type="button"
+                        onClick={showMealDrafts}
+                        className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-brand-500/40 bg-brand-500/10 px-3 py-1 text-xs text-brand-300 transition hover:bg-brand-500/20"
+                      >
+                        <CheckIcon className="size-3.5 shrink-0" />
+                        <span className="truncate">{m.text}</span>
+                      </button>
+                    ) : (
+                      <span className="rounded-full bg-slate-800/80 px-3 py-1 text-xs text-slate-400">{m.text}</span>
+                    )}
+                  </div>
+                );
+              }
+              const isUser = m.role === 'user';
+              return (
+                <div key={m.id} className={`flex items-end gap-2 ${isUser ? 'justify-end' : 'justify-start'}`}>
+                  {!isUser && (
+                    <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-brand-500/20 text-brand-300">
+                      <AudioWaveIcon className="size-3.5" />
+                    </span>
+                  )}
+                  <div
+                    className={`max-w-[80%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed ${
+                      isUser
+                        ? 'rounded-br-md bg-brand-500 text-slate-950'
+                        : 'rounded-bl-md border border-slate-700/70 bg-slate-900 text-slate-100'
+                    } ${m.finalized ? '' : 'opacity-90'}`}
+                  >
+                    {m.text}
+                    {!m.finalized && <span className="ml-0.5 inline-block h-3.5 w-1 animate-pulse rounded-sm bg-current align-middle opacity-60" />}
+                  </div>
+                  {isUser && (
+                    <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-slate-800 text-slate-300">
+                      <UserIcon className="size-3.5" />
+                    </span>
+                  )}
                 </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-xs text-slate-500">
-              Try saying: “I just had 3 boiled eggs, 150g cooked rice, and a bowl of dal for lunch.”
-            </p>
-          )}
+              );
+            })}
 
-          <form onSubmit={handleSendText} className="flex gap-2">
-            <Input
-              value={textInput}
-              onChange={(e) => setTextInput(e.target.value)}
-              placeholder="Or type a message into the live session…"
-              className="py-1.5 text-xs"
-            />
-            <Button type="submit" variant="secondary" className="shrink-0 px-3 py-1.5 text-xs" disabled={!textInput.trim()}>
-              Send
-            </Button>
-          </form>
-        </div>
-      )}
+            {isLive && coachSpeaking && messages[messages.length - 1]?.role !== 'coach' && (
+              <div className="flex items-end gap-2">
+                <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-brand-500/20 text-brand-300">
+                  <AudioWaveIcon className="size-3.5" />
+                </span>
+                <div className="flex gap-1 rounded-2xl rounded-bl-md border border-slate-700/70 bg-slate-900 px-3.5 py-3">
+                  {[0, 150, 300].map((delay) => (
+                    <span key={delay} className="size-1.5 animate-bounce rounded-full bg-slate-400" style={{ animationDelay: `${delay}ms` }} />
+                  ))}
+                </div>
+              </div>
+            )}
 
-      {stagedDraft && (
-        <div className="rounded-xl border border-brand-500/40 bg-brand-500/10 p-3">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-brand-300">
-                Ready from Live Coach
-              </p>
-              <p className="truncate text-sm font-semibold text-slate-100">{stagedDraft.mealTitle}</p>
-              <p className="mt-0.5 text-xs tabular-nums text-slate-300">
-                {formatNumber(stagedDraft.totalCalories)} kcal · P {stagedDraft.totalProtein}g · C {stagedDraft.totalCarbs}g · F {stagedDraft.totalFat}g
-              </p>
-            </div>
-            <Button
-              type="button"
-              onClick={handleRecordStaged}
-              disabled={isRecordingMeal}
-              className="shrink-0 px-3 py-2 text-xs"
-            >
-              {isRecordingMeal ? <SpinnerIcon className="size-3.5" /> : <CheckIcon className="size-3.5" />}
-              Record Meal
-            </Button>
+            {status === 'idle' && messages.length > 0 && (
+              <div className="flex justify-center">
+                <span className="rounded-full bg-slate-800/80 px-3 py-1 text-xs text-slate-400">Session ended</span>
+              </div>
+            )}
           </div>
-        </div>
-      )}
 
-      {savedNotice && (
-        <p className="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-          <CheckIcon className="size-3.5 shrink-0" />
-          {savedNotice}
-        </p>
+          {isLive && (
+            <div className="space-y-2 border-t border-slate-800 bg-slate-900/60 px-3 py-2.5">
+              <div className="flex items-center gap-2" aria-hidden="true">
+                <MicIcon className={`size-3.5 shrink-0 ${muted ? 'text-amber-300' : 'text-brand-400'}`} />
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className="h-full rounded-full bg-brand-400 transition-[width] duration-75"
+                    style={{ width: `${Math.round((muted ? 0 : micLevel) * 100)}%` }}
+                  />
+                </div>
+              </div>
+              <form onSubmit={handleSendText} className="flex gap-2">
+                <Input
+                  value={textInput}
+                  onChange={(e) => setTextInput(e.target.value)}
+                  placeholder="Type to the coach instead…"
+                  enterKeyHint="send"
+                  className="py-2 text-base sm:text-sm"
+                />
+                <Button type="submit" variant="secondary" className="shrink-0 px-3.5 py-2 text-sm" disabled={!textInput.trim()}>
+                  Send
+                </Button>
+              </form>
+            </div>
+          )}
+        </div>
       )}
 
       <ErrorMessage error={error} />
