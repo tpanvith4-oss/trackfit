@@ -6,6 +6,17 @@ import { Button } from '../../components/ui/Button.jsx';
 import { Input } from '../../components/ui/Field.jsx';
 import { ErrorMessage } from '../../components/ui/StatusMessage.jsx';
 import { formatNumber } from '../../utils/number.js';
+import {
+  createDownsampler,
+  getAudioContextCtor,
+  micErrorMessage,
+  micUnavailableReason,
+  openMicrophone,
+  setAudioSessionType,
+} from '../../services/micAccess.js';
+
+// Gemini Live's native input rate. Phones capture at 44.1/48 kHz, so we downsample before sending.
+const LIVE_INPUT_RATE = 16000;
 
 function float32ToPcm16Base64(float32Array) {
   const buffer = new ArrayBuffer(float32Array.length * 2);
@@ -40,7 +51,9 @@ function pcm16Base64ToFloat32(base64) {
 
 /**
  * Real-time bidirectional voice nutrition coach powered by Gemini Live API (gemini-3.8-live).
- * Streams PCM mic audio (at the device's native rate; Gemini resamples) to the server WebSocket and plays back 24kHz PCM responses gaplessly.
+ * Streams 16 kHz PCM mic audio to the server WebSocket and plays back 24 kHz PCM responses gaplessly.
+ * One AudioContext (created inside the Start tap) handles both directions: iOS Safari and the
+ * iPhone app web view are unreliable with two contexts or a fixed 24 kHz context while the mic is open.
  * When the coach stages a meal via tool calling, `onMealDraft` displays the calculated macros
  * in the UI so the user can inspect and click "Record Meal" to save.
  */
@@ -55,8 +68,7 @@ export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = f
   const [savedNotice, setSavedNotice] = useState(null);
 
   const wsRef = useRef(null);
-  const inputCtxRef = useRef(null);
-  const outputCtxRef = useRef(null);
+  const audioCtxRef = useRef(null);
   const streamRef = useRef(null);
   const processorRef = useRef(null);
   const mutedRef = useRef(false);
@@ -74,15 +86,15 @@ export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = f
       }
     }
     activeSourcesRef.current.clear();
-    if (outputCtxRef.current) {
-      nextStartTimeRef.current = outputCtxRef.current.currentTime;
+    if (audioCtxRef.current) {
+      nextStartTimeRef.current = audioCtxRef.current.currentTime;
     }
   }, []);
 
   const scheduleOutputAudio = useCallback((base64Pcm) => {
-    const ctx = outputCtxRef.current;
+    const ctx = audioCtxRef.current;
     if (!ctx) return;
-    if (ctx.state === 'suspended') {
+    if (ctx.state !== 'running') {
       ctx.resume().catch(() => {});
     }
     const samples = pcm16Base64ToFloat32(base64Pcm);
@@ -118,15 +130,13 @@ export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = f
       streamRef.current = null;
     }
 
-    if (inputCtxRef.current) {
-      inputCtxRef.current.close().catch(() => {});
-      inputCtxRef.current = null;
+    if (audioCtxRef.current) {
+      const ctx = audioCtxRef.current;
+      audioCtxRef.current = null;
+      ctx.onstatechange = null;
+      ctx.close?.().catch(() => {});
     }
-
-    if (outputCtxRef.current) {
-      outputCtxRef.current.close().catch(() => {});
-      outputCtxRef.current = null;
-    }
+    setAudioSessionType('auto');
 
     if (wsRef.current) {
       const ws = wsRef.current;
@@ -166,29 +176,38 @@ export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = f
     setSavedNotice(null);
     setStatus('connecting');
 
-    // Audio contexts must be created inside the tap itself: iOS Safari and Android WebViews keep a
-    // context created after an `await` suspended, which left the mic silent and the coach mute.
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx || !navigator.mediaDevices?.getUserMedia) {
-      setError(new Error('This browser does not support live audio. Try Chrome, or type your meal below instead.'));
+    // The audio context must be created inside the tap itself: iOS Safari and the iPhone app keep
+    // a context created after an `await` suspended, which left the mic silent and the coach mute.
+    const unavailable = micUnavailableReason({ needsAudioContext: true });
+    if (unavailable) {
+      setError(new Error(unavailable));
       setStatus('idle');
       return;
     }
-    let inputCtx;
-    let outputCtx;
+    const AudioCtx = getAudioContextCtor();
+    let audioCtx;
     try {
-      // Native rate for the mic: Firefox and some WebViews refuse to connect a mic stream to a
-      // context running at a different rate (the old 16 kHz context failed silently there).
-      inputCtx = new AudioCtx();
-      outputCtx = new AudioCtx({ sampleRate: 24000 });
-    } catch {
-      outputCtx = outputCtx ?? new AudioCtx();
+      // Native rate: Firefox and some WebViews refuse to connect a mic stream to a context running
+      // at another rate. Gemini's 24 kHz replies are resampled by Web Audio on playback.
+      audioCtx = new AudioCtx();
+    } catch (ctxErr) {
+      console.error('[live] AudioContext failed', ctxErr);
+      setError(new Error('Could not start audio on this device. Close other apps using audio and try again.'));
+      setStatus('idle');
+      return;
     }
-    inputCtxRef.current = inputCtx;
-    outputCtxRef.current = outputCtx;
-    inputCtx.resume?.().catch(() => {});
-    outputCtx.resume?.().catch(() => {});
-    nextStartTimeRef.current = outputCtx.currentTime;
+    audioCtxRef.current = audioCtx;
+    audioCtx.resume?.().catch(() => {});
+    // iOS: keep the coach on the loudspeaker while the mic is open (Safari 16.4+).
+    setAudioSessionType('play-and-record');
+    // iOS pauses ("interrupts") audio for calls, Siri or when the app goes to the background.
+    audioCtx.onstatechange = () => {
+      if (audioCtxRef.current !== audioCtx) return;
+      if (audioCtx.state !== 'running' && audioCtx.state !== 'closed' && document.visibilityState === 'visible') {
+        audioCtx.resume?.().catch(() => {});
+      }
+    };
+    nextStartTimeRef.current = audioCtx.currentTime;
 
     let gotReady = false;
     let reportedError = false;
@@ -205,31 +224,31 @@ export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = f
 
       let stream;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-        });
+        stream = await openMicrophone({ echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 });
       } catch (micErr) {
-        throw new Error(
-          micErr?.name === 'NotAllowedError'
-            ? 'Microphone permission was denied. Allow mic access for TrackFit and try again.'
-            : 'Could not open the microphone. Check that no other app is using it.',
-        );
+        console.warn('[live] getUserMedia failed', micErr);
+        throw new Error(micErrorMessage(micErr));
       }
-      if (inputCtxRef.current !== inputCtx) {
+      if (audioCtxRef.current !== audioCtx) {
         // The user pressed End while we were waiting for the mic.
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
       streamRef.current = stream;
+      // Opening the mic switches the iOS audio session, which can suspend a running context.
+      audioCtx.resume?.().catch(() => {});
 
       const ws = new WebSocket(getLiveWsUrl(token, { tz: new Date().getTimezoneOffset() }));
       wsRef.current = ws;
 
       const startMicStreaming = () => {
-        const source = inputCtx.createMediaStreamSource(stream);
-        const processor = inputCtx.createScriptProcessor(4096, 1, 1);
-        const rate = Math.round(inputCtx.sampleRate);
-        processorRef.current = processor;
+        const source = audioCtx.createMediaStreamSource(stream);
+        const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+        // The processor must reach the destination to run, but through a muted gain so the mic
+        // is never echoed back out of the speaker.
+        const silent = audioCtx.createGain();
+        silent.gain.value = 0;
+        const downsample = createDownsampler(LIVE_INPUT_RATE);
 
         processor.onaudioprocess = (audioEvent) => {
           if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
@@ -244,11 +263,26 @@ export function LiveVoiceCoach({ onMealDraft, onRecordDraft, isRecordingMeal = f
           }
           const rms = Math.sqrt(sumSq / channel.length);
           setMicLevel(Math.min(1, rms * 5.5));
-          wsRef.current.send(JSON.stringify({ type: 'audio', rate, data: float32ToPcm16Base64(channel) }));
+          const { samples, rate } = downsample(channel, audioEvent.inputBuffer.sampleRate || audioCtx.sampleRate);
+          if (samples.length === 0) return;
+          wsRef.current.send(JSON.stringify({ type: 'audio', rate: Math.round(rate), data: float32ToPcm16Base64(samples) }));
         };
 
         source.connect(processor);
-        processor.connect(inputCtx.destination);
+        processor.connect(silent);
+        silent.connect(audioCtx.destination);
+        processorRef.current = {
+          disconnect: () => {
+            processor.onaudioprocess = null;
+            for (const node of [source, processor, silent]) {
+              try {
+                node.disconnect();
+              } catch {
+                // already disconnected
+              }
+            }
+          },
+        };
       };
 
       ws.onmessage = (event) => {

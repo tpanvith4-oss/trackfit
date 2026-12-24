@@ -13,6 +13,7 @@ import { Button } from '../../components/ui/Button.jsx';
 import { Input } from '../../components/ui/Field.jsx';
 import { ErrorMessage } from '../../components/ui/StatusMessage.jsx';
 import { formatNumber } from '../../utils/number.js';
+import { micErrorMessage, startVoiceClip } from '../../services/micAccess.js';
 
 const MIN_DESCRIPTION = 2;
 const MAX_DESCRIPTION = 500;
@@ -166,8 +167,8 @@ export function AiMealLogger({ onEstimate, onRecordEstimate, externalEstimate = 
   const [estimate, setEstimate] = useState(externalEstimate);
 
   const controllerRef = useRef(null);
-  const mediaRecorderRef = useRef(null);
-  const chunksRef = useRef([]);
+  const clipRef = useRef(null);
+  const startingRef = useRef(false);
 
   useEffect(() => {
     if (externalEstimate) {
@@ -180,9 +181,8 @@ export function AiMealLogger({ onEstimate, onRecordEstimate, externalEstimate = 
   useEffect(
     () => () => {
       controllerRef.current?.abort();
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        mediaRecorderRef.current.stop();
-      }
+      clipRef.current?.cancel();
+      clipRef.current = null;
     },
     [],
   );
@@ -218,56 +218,50 @@ export function AiMealLogger({ onEstimate, onRecordEstimate, externalEstimate = 
     runEstimate(description);
   };
 
-  const toggleAudioRecording = async () => {
-    if (isRecordingAudio) {
-      mediaRecorderRef.current?.stop();
-      setIsRecordingAudio(false);
+  const transcribeClip = async (blob) => {
+    // Safari can report an empty type for MediaRecorder output; its default container is mp4.
+    const mimeType = (blob.type || 'audio/mp4').split(';')[0];
+    if (blob.size < 200) {
+      setError(new Error('Recording was too short. Tap the mic, say your meal, then tap stop.'));
       return;
     }
+    setIsTranscribing(true);
+    try {
+      const audioBase64 = await blobToBase64(blob);
+      const { transcript } = await foodApi.transcribe({ audioBase64, mimeType });
+      setDescription(transcript);
+      await runEstimate(transcript);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setIsTranscribing(false);
+    }
+  };
+
+  const toggleAudioRecording = async () => {
+    if (isRecordingAudio) {
+      const clip = clipRef.current;
+      clipRef.current = null;
+      setIsRecordingAudio(false);
+      if (!clip) return;
+      const blob = await clip.stop();
+      await transcribeClip(blob);
+      return;
+    }
+    if (startingRef.current) return;
 
     setError(null);
+    startingRef.current = true;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const preferredType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus'
-        : MediaRecorder.isTypeSupported('audio/webm')
-          ? 'audio/webm'
-          : '';
-      const recorder = preferredType ? new MediaRecorder(stream, { mimeType: preferredType }) : new MediaRecorder(stream);
-      chunksRef.current = [];
-      mediaRecorderRef.current = recorder;
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
-      };
-
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const mimeType = recorder.mimeType || 'audio/webm';
-        const blob = new Blob(chunksRef.current, { type: mimeType });
-        chunksRef.current = [];
-        if (blob.size < 200) {
-          setError(new Error('Recording was too short. Hold and speak your meal clearly.'));
-          return;
-        }
-        setIsTranscribing(true);
-        try {
-          const audioBase64 = await blobToBase64(blob);
-          const { transcript } = await foodApi.transcribe({ audioBase64, mimeType });
-          setDescription(transcript);
-          await runEstimate(transcript);
-        } catch (err) {
-          setError(err);
-        } finally {
-          setIsTranscribing(false);
-        }
-      };
-
-      recorder.start();
+      // Called straight from the tap: iOS only allows audio started by a user gesture.
+      clipRef.current = await startVoiceClip();
       setIsRecordingAudio(true);
-    } catch {
-      setError(new Error('Microphone access denied. Allow mic access or type your meal instead.'));
+    } catch (err) {
+      console.warn('[meal-mic] could not start recording', err);
+      setError(new Error(micErrorMessage(err)));
       setIsRecordingAudio(false);
+    } finally {
+      startingRef.current = false;
     }
   };
 

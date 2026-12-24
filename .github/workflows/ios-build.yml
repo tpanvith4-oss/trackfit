@@ -34,6 +34,17 @@ jobs:
           npx cap add ios
           npx cap sync ios
 
+      # `cap add ios` regenerates Info.plist from Capacitor's template, which has no microphone
+      # usage text. Without it iOS refuses mic access in the web view, so the Live Voice Coach and
+      # meal dictation fail with "microphone access denied" in the installed app.
+      - name: Add iOS microphone permission text
+        working-directory: ./client/ios/App/App
+        run: |
+          MIC_TEXT="TrackFit uses the microphone so you can speak your meals and talk to the live voice nutrition coach."
+          # -replace inserts the key when it is missing.
+          plutil -replace NSMicrophoneUsageDescription -string "$MIC_TEXT" Info.plist
+          plutil -extract NSMicrophoneUsageDescription raw Info.plist
+
       - name: Build iOS App (No Code Signing)
         working-directory: ./client/ios/App
         run: |
