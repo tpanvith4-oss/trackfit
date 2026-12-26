@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { SpinnerIcon, TrashIcon } from '../../components/icons.jsx';
+import { PencilIcon, SpinnerIcon, TrashIcon } from '../../components/icons.jsx';
 import { Badge } from '../../components/ui/Badge.jsx';
 import { IconButton } from '../../components/ui/Button.jsx';
 import { EmptyState } from '../../components/ui/StatusMessage.jsx';
@@ -23,7 +23,7 @@ function groupByMeal(entries) {
   }).filter((group) => group.items.length > 0);
 }
 
-function MealEntryRow({ entry, isDeleting, onDelete }) {
+function MealEntryRow({ entry, isDeleting, onDelete, onEdit }) {
   const secondary = [
     entry.isPending ? 'Saving…' : formatTime(entry.loggedAt),
     entry.carbsG ? `C ${formatNumber(entry.carbsG)}g` : null,
@@ -34,10 +34,18 @@ function MealEntryRow({ entry, isDeleting, onDelete }) {
 
   return (
     <li className={`flex items-center gap-3 py-2.5 transition-opacity ${entry.isPending || isDeleting ? 'opacity-60' : ''}`}>
-      <div className="min-w-0 flex-1">
+      {/* A bigger tap target for the pencil button beside it; screen readers use that button. */}
+      <button
+        type="button"
+        disabled={entry.isPending || isDeleting || !onEdit}
+        onClick={() => onEdit?.(entry)}
+        tabIndex={-1}
+        aria-hidden="true"
+        className="min-w-0 flex-1 rounded-lg text-left focus-visible:outline-2 focus-visible:outline-brand-500 disabled:cursor-default"
+      >
         <p className="truncate font-medium text-slate-100">{entry.name}</p>
         <p className="text-xs text-slate-500">{secondary}</p>
-      </div>
+      </button>
       <div className="flex shrink-0 flex-col items-end gap-1">
         <Badge tone="brand">{formatNumber(entry.calories)} kcal</Badge>
         <Badge tone="sky">{formatNumber(entry.proteinG ?? 0)}g P</Badge>
@@ -47,6 +55,12 @@ function MealEntryRow({ entry, isDeleting, onDelete }) {
           <SpinnerIcon className="size-4" />
         </span>
       ) : (
+        <>
+        {onEdit && (
+          <IconButton label={`Edit ${entry.name}`} disabled={isDeleting} onClick={() => onEdit(entry)} className="hover:text-brand-400">
+            <PencilIcon className="size-4" />
+          </IconButton>
+        )}
         <IconButton
           label={isDeleting ? `Deleting ${entry.name}` : `Delete ${entry.name}`}
           aria-busy={isDeleting}
@@ -56,12 +70,13 @@ function MealEntryRow({ entry, isDeleting, onDelete }) {
         >
           {isDeleting ? <SpinnerIcon className="size-4" /> : <TrashIcon className="size-4" />}
         </IconButton>
+        </>
       )}
     </li>
   );
 }
 
-export function MealHistory({ entries, deletingIds, onDelete }) {
+export function MealHistory({ entries, deletingIds, onDelete, onEdit }) {
   const groups = useMemo(() => groupByMeal(entries), [entries]);
 
   if (groups.length === 0) {
@@ -86,7 +101,7 @@ export function MealHistory({ entries, deletingIds, onDelete }) {
           </header>
           <ul className="divide-y divide-slate-800/70">
             {group.items.map((entry) => (
-              <MealEntryRow key={entry.id} entry={entry} isDeleting={deletingIds.has(entry.id)} onDelete={onDelete} />
+              <MealEntryRow key={entry.id} entry={entry} isDeleting={deletingIds.has(entry.id)} onDelete={onDelete} onEdit={onEdit} />
             ))}
           </ul>
         </section>

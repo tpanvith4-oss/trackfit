@@ -14,8 +14,10 @@ import { getDailyTargets } from './constants.js';
 import { DailyHabitPills } from './DailyHabitPills.jsx';
 import { LiveVoiceCoach } from './LiveVoiceCoach.jsx';
 import { DaySummaryLine } from './DaySummaryLine.jsx';
+import { EditMealModal } from './EditMealModal.jsx';
 import { MealForm } from './MealForm.jsx';
 import { MealHistory } from './MealHistory.jsx';
+import { MealRemindersSettings, MissedMealNote, useMealReminders } from './MealReminders.jsx';
 import { VoiceMealDrafts, mealTypeLabel, upsertVoiceDraft, withTotals } from './VoiceMealDrafts.jsx';
 
 const createOptimisticId = () => `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -60,6 +62,14 @@ export function LogFoodPanel({ selectedDate = todayKey() }) {
   const [recordingDraftId, setRecordingDraftId] = useState(null);
   const [voiceDraftError, setVoiceDraftError] = useState(null);
   const entries = useMemo(() => data?.data ?? [], [data]);
+  const [editingEntry, setEditingEntry] = useState(null);
+  const isToday = selectedDate === todayKey();
+  // Today's logged meal types drive the reminders; unknown (null) while loading or on another day.
+  const loggedToday = useMemo(
+    () => (isToday && data ? new Set(entries.filter((entry) => !entry.isPending).map((entry) => entry.mealType)) : null),
+    [isToday, data, entries],
+  );
+  const reminders = useMealReminders(loggedToday);
 
   const totals = useMemo(
     () => ({
@@ -225,11 +235,25 @@ export function LogFoodPanel({ selectedDate = todayKey() }) {
     [setData],
   );
 
+  const handleUpdate = useCallback(
+    async (id, changes) => {
+      const updated = await foodApi.update(id, changes);
+      setData((prev) => {
+        // A new time can move the meal to another day; drop it from this day's list then.
+        const stillHere = dateFromKey(selectedDate).toDateString() === new Date(updated.loggedAt).toDateString();
+        const rest = (prev?.data ?? []).filter((entry) => entry.id !== id);
+        return toDayPayload(stillHere ? [updated, ...rest] : rest);
+      });
+    },
+    [setData, selectedDate],
+  );
+
   const isInitialLoad = loading && !data;
 
   return (
     <div className="space-y-4">
       <DaySummaryLine totals={totals} targets={targets} isLoading={isInitialLoad} title={getDayLabel(selectedDate)} />
+      <MissedMealNote dueMeals={reminders.dueMeals} />
 
       <Card>
         <LiveVoiceCoach onMealDraft={handleCoachDraft} />
@@ -274,10 +298,16 @@ export function LogFoodPanel({ selectedDate = todayKey() }) {
           {isInitialLoad ? (
             <ListSkeleton />
           ) : (
-            (data || !error) && <MealHistory entries={entries} deletingIds={deletingIds} onDelete={handleDelete} />
+            (data || !error) && <MealHistory entries={entries} deletingIds={deletingIds} onDelete={handleDelete} onEdit={setEditingEntry} />
           )}
         </div>
       </Card>
+
+      <Card title="Meal reminders">
+        <MealRemindersSettings reminders={reminders} />
+      </Card>
+
+      {editingEntry && <EditMealModal entry={editingEntry} onSave={handleUpdate} onClose={() => setEditingEntry(null)} />}
     </div>
   );
 }
