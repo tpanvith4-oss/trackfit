@@ -24,6 +24,15 @@ export const createFoodSchema = z.object({
   loggedAt: z.coerce.date().optional(),
 });
 
+// Every field is optional on an edit; at least one has to change.
+export const updateFoodSchema = createFoodSchema
+  .partial()
+  // The create schema defaults mealType to SNACK; an edit must leave it alone unless sent.
+  .extend({ mealType: z.enum(MEAL_TYPES).optional(), forceOverride: z.boolean().optional() })
+  .refine((body) => Object.keys(body).some((key) => key !== 'forceOverride' && body[key] !== undefined), {
+    message: 'Change at least one field',
+  });
+
 const mealText = z.string().trim().min(2, 'Describe what you ate').max(500, 'Keep the description under 500 characters');
 
 // `description` is what the app sends. `query` is accepted as the same field.

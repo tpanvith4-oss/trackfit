@@ -14,6 +14,7 @@ import { removeQueuedRequest } from '../../services/syncQueue.js';
 import { addDays, dayKey } from '../../utils/date.js';
 import { loadActivityCache, saveActivityCache } from './activityCache.js';
 import { ActivityHistory } from './ActivityHistory.jsx';
+import { AppleHealthCard } from './AppleHealthCard.jsx';
 import { ActivitySummaryCard } from './ActivitySummaryCard.jsx';
 import { entryDayKey, groupByDay, HISTORY_DAYS, MANUAL_SOURCE, summarizeDay } from './activityStats.js';
 import { IosSyncModal } from './IosSyncModal.jsx';
@@ -147,6 +148,8 @@ export function ActivityPanel({ selectedDate }) {
         isCached={showCached}
         isRefreshing={loading}
       />
+
+      <AppleHealthCard onSynced={reload} />
 
       <Card title="Weekly active calories" subtitle="7 days ending on the selected day">
         {isInitialLoad ? <div className="h-48 animate-pulse rounded-xl bg-slate-800/40" aria-busy="true" /> : <WeeklyCaloriesBarChart data={week} />}

@@ -38,6 +38,10 @@ export const foodApi = {
 
   create: (entry, options) => createFoodEntry(entry, options),
 
+  /** Changes a logged meal. Send only the fields that changed. */
+  update: (id, changes, options) =>
+    apiClient.patch(`/api/food/${encodeURIComponent(id)}`, changes, options).then((res) => res.data),
+
   remove: (id) => apiClient.delete(`/api/food/${encodeURIComponent(id)}`),
 
   aiParse: ({ description, localTime }, options) =>
