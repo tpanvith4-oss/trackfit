@@ -122,6 +122,33 @@ export function createFoodEntry(userId, data) {
   });
 }
 
+export function findFoodEntry(userId, id) {
+  return prisma.foodEntry.findFirst({ where: { id, userId } });
+}
+
+const EDITABLE_FIELDS = [
+  'name',
+  'calories',
+  'proteinG',
+  'carbsG',
+  'fatG',
+  'mealType',
+  'loggedAt',
+  'weightG',
+  'isRawWeight',
+  'fiberG',
+  'addedOilMl',
+  'diaasScore',
+  'effectiveProteinG',
+  'atwaterCalories',
+  'isMacroVerified',
+];
+
+export function updateFoodEntry(userId, id, changes) {
+  const data = Object.fromEntries(EDITABLE_FIELDS.filter((key) => changes[key] !== undefined).map((key) => [key, changes[key]]));
+  return prisma.foodEntry.update({ where: { id, userId }, data });
+}
+
 export function deleteFoodEntry(userId, id) {
   return prisma.foodEntry.delete({ where: { id, userId } });
 }

@@ -30,9 +30,12 @@ jobs:
       - name: Sync Capacitor iOS
         working-directory: ./client
         run: |
+          # `cap add ios` needs an empty folder; keep the HealthKit entitlements file from git.
+          cp ios/App/App/App.entitlements "$RUNNER_TEMP/App.entitlements"
           rm -rf ios
           npx cap add ios
           npx cap sync ios
+          cp "$RUNNER_TEMP/App.entitlements" ios/App/App/App.entitlements
 
       # `cap add ios` regenerates Info.plist from Capacitor's template, which has no microphone
       # usage text. Without it iOS refuses mic access in the web view, so the Live Voice Coach and
@@ -44,6 +47,14 @@ jobs:
           # -replace inserts the key when it is missing.
           plutil -replace NSMicrophoneUsageDescription -string "$MIC_TEXT" Info.plist
           plutil -extract NSMicrophoneUsageDescription raw Info.plist
+
+      # Apple Health (HealthKit) refuses to open without these two texts in Info.plist.
+      - name: Add Apple Health permission text
+        working-directory: ./client/ios/App/App
+        run: |
+          plutil -replace NSHealthShareUsageDescription -string "TrackFit reads your steps and active calories from Apple Health to show your daily activity and energy balance." Info.plist
+          plutil -replace NSHealthUpdateUsageDescription -string "TrackFit does not write to Apple Health. iOS asks apps that use Health to explain this." Info.plist
+          plutil -extract NSHealthShareUsageDescription raw Info.plist
 
       - name: Build iOS App (No Code Signing)
         working-directory: ./client/ios/App
@@ -57,6 +68,7 @@ jobs:
               CODE_SIGN_IDENTITY="" \
               CODE_SIGNING_REQUIRED=NO \
               CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGN_ENTITLEMENTS=App/App.entitlements \
               build
           else
             xcodebuild -project App.xcodeproj \
@@ -67,6 +79,7 @@ jobs:
               CODE_SIGN_IDENTITY="" \
               CODE_SIGNING_REQUIRED=NO \
               CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGN_ENTITLEMENTS=App/App.entitlements \
               build
           fi
 
@@ -87,6 +100,10 @@ jobs:
           mkdir -p Payload
           # Use cp -R instead of mv to avoid cross-device link errors, then zip
           cp -R "$APP_PATH" Payload/App.app
+          # Ad-hoc sign with the HealthKit entitlement so it travels inside the IPA. Whatever
+          # re-signs the app for your iPhone must use an App ID with HealthKit turned on.
+          codesign --force --deep --sign - --entitlements App/App.entitlements Payload/App.app
+          codesign -d --entitlements :- Payload/App.app | grep -q healthkit && echo "HealthKit entitlement embedded"
           zip -r TrackFit.ipa Payload
 
       - name: Upload IPA Artifact
